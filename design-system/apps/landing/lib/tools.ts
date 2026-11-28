@@ -54,6 +54,12 @@ export const TOOLS: Tool[] = [
   },
 ]
 
+export const PROJECTS = [
+  { name: "Dona", line: "Asistente de tu negocio" },
+  { name: "Fluvia", line: "Pagos de tu negocio" },
+  { name: "nova-context", line: "Memoria de tu contexto" },
+] as const
+
 export const MEDIA_TOOL = {
   id: "ytdlp",
   name: "yt-dlp",

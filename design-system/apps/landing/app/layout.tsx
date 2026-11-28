@@ -17,7 +17,7 @@ export const metadata: Metadata = {
     template: "%s · DonaLabs",
   },
   description:
-    "Infraestructura self-hosted para tus proyectos. Una red común, servicios en su sitio y las bases en su cajón.",
+    "Infraestructura self-hosted para tus proyectos. Contraseñas, agenda, analítica, diseño, automatizaciones y un chat de IA, montados una vez.",
 }
 
 export default function RootLayout({

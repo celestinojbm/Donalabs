@@ -5,7 +5,7 @@ import { Button } from "@donalabs/ui/components/button"
 import { ThemeToggle } from "@/components/theme-toggle"
 
 const LINKS = [
-  { href: "#como-funciona", label: "Cómo funciona" },
+  { href: "#herramientas", label: "Herramientas" },
   { href: "#servicios", label: "Servicios" },
   { href: "#escribir", label: "Escribir" },
 ] as const

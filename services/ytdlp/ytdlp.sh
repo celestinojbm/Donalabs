@@ -19,22 +19,54 @@
 #   ./ytdlp.sh version                   Print the yt-dlp version
 #   ./ytdlp.sh build                     (Re)build the image
 #
-# Environment:
+# Settings (shell environment first, then the repo's .env, then the default,
+# the same order Docker Compose uses):
 #   YTDLP_VERSION       Image/package version (default 2026.7.4)
-#   YTDLP_DOWNLOAD_DIR  Output directory (default: ./downloads next to this script)
+#   YTDLP_DENO_VERSION  Deno version baked into the image (default 2.9.1)
+#   YTDLP_DOWNLOAD_DIR  Output directory (default: ./downloads next to this
+#                       script). Relative: to the repo root if it comes from
+#                       .env, to the current directory if from the shell.
+#   TZ                  Timezone inside the container (default UTC)
+# Shell environment only:
 #   YTDLP_SUBLANGS      Subtitle languages for `subs` (default: en.*)
 #   YTDLP_COOKIES       Path to a cookies.txt (optional; mounted read-only)
 # =============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-YTDLP_VERSION="${YTDLP_VERSION:-2026.7.4}"
-DENO_VERSION="${YTDLP_DENO_VERSION:-2.9.1}"
-IMAGE="donalabs/ytdlp:${YTDLP_VERSION}"
-DOWNLOAD_DIR="${YTDLP_DOWNLOAD_DIR:-${SCRIPT_DIR}/downloads}"
-SUBLANGS="${YTDLP_SUBLANGS:-en.*}"
+# shellcheck source=scripts/lib.sh
+. "${SCRIPT_DIR}/../../scripts/lib.sh"
 
 die() { echo "ytdlp: $*" >&2; exit 2; }
+
+# setting VAR DEFAULT: $VAR if set and non-empty, else its value in .env (parsed
+# like Compose, never shell-evaluated), else DEFAULT. Without this, bumping
+# YTDLP_VERSION in .env (the documented way to pick up a security fix) changed
+# what `docker compose build` produced but not what this wrapper built and ran.
+FROM_ENV_FILE=0
+setting() {
+  local val="${!1:-}"
+  FROM_ENV_FILE=0
+  if [ -z "$val" ] && [ -f "$ENV_FILE" ]; then
+    val="$(env_get "$ENV_FILE" "$1")" || val=""
+    [ -z "$val" ] || FROM_ENV_FILE=1
+  fi
+  SETTING="${val:-$2}"
+}
+
+setting YTDLP_VERSION 2026.7.4;      YTDLP_VERSION="$SETTING"
+setting YTDLP_DENO_VERSION 2.9.1;    DENO_VERSION="$SETTING"
+setting TZ UTC;                      CONTAINER_TZ="$SETTING"
+setting YTDLP_DOWNLOAD_DIR "${SCRIPT_DIR}/downloads"; DOWNLOAD_DIR="$SETTING"
+if [ "$FROM_ENV_FILE" -eq 1 ]; then
+  case "$DOWNLOAD_DIR" in
+    /*) ;;
+    \~|\~/*) DOWNLOAD_DIR="${HOME}${DOWNLOAD_DIR#\~}" ;;
+    *) DOWNLOAD_DIR="${DONALABS_ROOT}/${DOWNLOAD_DIR#./}" ;;
+  esac
+fi
+IMAGE="donalabs/ytdlp:${YTDLP_VERSION}"
+SUBLANGS="${YTDLP_SUBLANGS:-en.*}"
 
 # Only accept http(s) URLs. This also prevents a value beginning with '-' from
 # being interpreted as a yt-dlp option.
@@ -55,12 +87,15 @@ ensure_image() {
 # run <yt-dlp args...> — executes yt-dlp in a throwaway container.
 run() {
   mkdir -p "$DOWNLOAD_DIR"
-  local -a mounts=(-v "${DOWNLOAD_DIR}:/downloads")
+  # Absolute, always: `-v downloads:/downloads` would silently write into a
+  # Docker named volume called "downloads" instead of the host directory.
+  local dir; dir="$(cd "$DOWNLOAD_DIR" && pwd)"
+  local -a mounts=(-v "${dir}:/downloads")
   if [ -n "${YTDLP_COOKIES:-}" ]; then
     [ -f "$YTDLP_COOKIES" ] || die "YTDLP_COOKIES file not found: $YTDLP_COOKIES"
     mounts+=(-v "$(cd "$(dirname "$YTDLP_COOKIES")" && pwd)/$(basename "$YTDLP_COOKIES"):/config/cookies.txt:ro")
   fi
-  docker run --rm -i "${mounts[@]}" -e "TZ=${TZ:-UTC}" "$IMAGE" --ignore-config "$@"
+  docker run --rm -i "${mounts[@]}" -e "TZ=${CONTAINER_TZ}" "$IMAGE" --ignore-config "$@"
 }
 
 # Assemble the cookies flag (if any) once.
@@ -133,7 +168,9 @@ case "$cmd" in
     docker build --build-arg "YTDLP_VERSION=${YTDLP_VERSION}" --build-arg "DENO_VERSION=${DENO_VERSION}" -t "$IMAGE" "$SCRIPT_DIR"
     ;;
   ""|help|-h|--help)
-    sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    # The header comment only: from the line after the opening rule up to the
+    # closing one (the old fixed range, 2,40p, also printed 12 lines of code).
+    sed -n '3,/^# =====/{/^# =====/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"
     ;;
   *)
     die "unknown subcommand '$cmd' (try: ytdlp.sh help)"

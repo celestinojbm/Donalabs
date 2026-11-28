@@ -53,16 +53,16 @@ tar czf ytdlp-downloads-$(date +%F).tar.gz -C services/ytdlp downloads
 
 ## 4. Configuration
 
-The first three variables live in `.env` (from `.env.example`); the rest are optional wrapper-level environment variables read by `ytdlp.sh`.
+`ytdlp.sh` takes `YTDLP_VERSION`, `YTDLP_DENO_VERSION`, `YTDLP_DOWNLOAD_DIR` and `TZ` from the shell environment first, then from the repo's `.env` (parsed like Compose, never shell-evaluated), then the default: the same order Docker Compose uses, so `./ytdlp.sh build` and `docker compose --profile tools build ytdlp` build the same image. `YTDLP_SUBLANGS` and `YTDLP_COOKIES` are read from the shell only.
 
 | Variable | Purpose | Default / How-to |
 |----------|---------|------------------|
 | `YTDLP_VERSION` | yt-dlp PyPI package version — baked into the image as a build arg **and** used as the image tag (`donalabs/ytdlp:<ver>`) | `2026.7.4` |
 | `YTDLP_DENO_VERSION` | Deno runtime version pulled via multi-stage `COPY` (required by the YouTube extractor) | `2.9.1` |
-| `YTDLP_DOWNLOAD_DIR` | Host directory where downloaded media is written; mounted into the container at `/downloads` | `./services/ytdlp/downloads` |
+| `YTDLP_DOWNLOAD_DIR` | Host directory where downloaded media is written; mounted into the container at `/downloads` (always by absolute path) | empty = `services/ytdlp/downloads`. Set it to an **absolute** path: a relative one is read from the repo root by `ytdlp.sh` (from the current directory when set in the shell) but from `services/ytdlp/` by `docker compose` |
 | `YTDLP_SUBLANGS` | Subtitle languages for the `subs` subcommand (wrapper-only) | `en.*` |
 | `YTDLP_COOKIES` | Optional path to a `cookies.txt`; mounted **read-only** at `/config/cookies.txt` for age/login-gated media (wrapper-only) | unset (disabled) |
-| `TZ` | Timezone passed into the throwaway container | `UTC` (global `.env` default) |
+| `TZ` | Timezone passed into the throwaway container | `UTC` (global `.env` setting) |
 
 Only `YTDLP_VERSION`, `YTDLP_DENO_VERSION`, and `YTDLP_DOWNLOAD_DIR` appear in `.env.example`. `YTDLP_SUBLANGS` and `YTDLP_COOKIES` are set ad-hoc in the shell when needed.
 
@@ -164,4 +164,5 @@ A quick liveness check via the wrapper:
 - **`refusing non-http(s) URL`** — the wrapper only accepts `http(s)` URLs; wrap the URL in quotes and drop any leading `-`.
 - **Age/login-gated video needs auth** — export a `cookies.txt` and run with `YTDLP_COOKIES=/abs/path/cookies.txt ./services/ytdlp/ytdlp.sh ...`.
 - **Downloads not appearing where expected** — files go to `YTDLP_DOWNLOAD_DIR` (default `services/ytdlp/downloads/`), mounted to `/downloads` in the container.
+- **`docker compose run ytdlp` writes to `services/ytdlp/services/ytdlp/downloads`** — your `.env` predates this fix and still has `YTDLP_DOWNLOAD_DIR=./services/ytdlp/downloads`; Compose resolves it from `services/ytdlp/`. Empty it (or make it absolute) and move any files out of that nested folder. `ytdlp.sh` reads the old value correctly.
 - **Permission errors on output** — the container runs as uid 1000; ensure your `YTDLP_DOWNLOAD_DIR` is writable by that uid (or by all).

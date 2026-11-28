@@ -121,6 +121,10 @@ check "help calls no docker" test "$(ncalls)" -eq 0
 yt
 check "no subcommand = help, exit 0" test "$RC" -eq 0
 check "no subcommand prints the usage" out_has "Usage:"
+for h in -h --help; do
+  yt "$h"
+  check "$h prints the usage, exit 0" test "$RC" -eq 0 -a -n "$(grep -F 'Usage:' <<< "$OUT")"
+done
 
 # --- 2. guardrails: refusals --------------------------------------------------
 new_sandbox
@@ -167,6 +171,8 @@ new_sandbox
 yt video "$URL"
 check "video: --no-playlist" has_line "$(RUN)" "--no-playlist"
 check "video: throwaway container (--rm)" has_seq "$(RUN)" run --rm
+yt download "$URL"
+check "download is an alias of video" has_line "$(RUN)" "--no-playlist"
 yt version
 check "version: runs --ignore-config --version" has_seq "$(RUN)" "--ignore-config" "--version"
 
@@ -219,6 +225,16 @@ check "shell beats .env: image tag" has_line "$(RUN)" "donalabs/ytdlp:2028.2.2"
 check "shell beats .env: TZ" has_seq "$(RUN)" -e "TZ=Asia/Tokyo"
 check "shell relative dir: from the current directory, absolute" test "$(dl_mount)" = "$SB/elsewhere/dl"
 check "shell relative dir is never a named volume" not has_line "$(RUN)" "dl:/downloads"
+
+# An exported CDPATH must not redirect the relative dirs (download dir, cookies).
+new_sandbox
+mkdir -p "$SB/cdpath/dl" "$SB/cdpath/ck" "$SB/elsewhere/ck"
+printf 'cookie' > "$SB/elsewhere/ck/cookies.txt"
+YT_ENV=(CDPATH="$SB/cdpath" YTDLP_DOWNLOAD_DIR=dl YTDLP_COOKIES=ck/cookies.txt); CWD="$SB/elsewhere" yt audio "$URL"
+check "CDPATH: exit 0" test "$RC" -eq 0
+check "CDPATH: download dir is still the one under the current directory" test "$(dl_mount)" = "$SB/elsewhere/dl"
+check "CDPATH: cookies are still the ones under the current directory" \
+  has_seq "$(RUN)" -v "$SB/elsewhere/ck/cookies.txt:/config/cookies.txt:ro"
 
 new_sandbox
 printf 'YTDLP_VERSION=\nYTDLP_DOWNLOAD_DIR=\n' > "$SB/.env"

@@ -89,11 +89,13 @@ run() {
   mkdir -p "$DOWNLOAD_DIR"
   # Absolute, always: `-v downloads:/downloads` would silently write into a
   # Docker named volume called "downloads" instead of the host directory.
-  local dir; dir="$(cd "$DOWNLOAD_DIR" && pwd)"
+  # CDPATH is cleared: an exported one makes `cd dl` jump to $CDPATH/dl and
+  # print it, which would mount the wrong directory (or a two-line path).
+  local dir; dir="$(CDPATH='' cd -- "$DOWNLOAD_DIR" && pwd)"
   local -a mounts=(-v "${dir}:/downloads")
   if [ -n "${YTDLP_COOKIES:-}" ]; then
     [ -f "$YTDLP_COOKIES" ] || die "YTDLP_COOKIES file not found: $YTDLP_COOKIES"
-    mounts+=(-v "$(cd "$(dirname "$YTDLP_COOKIES")" && pwd)/$(basename "$YTDLP_COOKIES"):/config/cookies.txt:ro")
+    mounts+=(-v "$(CDPATH='' cd -- "$(dirname "$YTDLP_COOKIES")" && pwd)/$(basename "$YTDLP_COOKIES"):/config/cookies.txt:ro")
   fi
   docker run --rm -i "${mounts[@]}" -e "TZ=${CONTAINER_TZ}" "$IMAGE" --ignore-config "$@"
 }

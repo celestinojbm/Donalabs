@@ -113,7 +113,10 @@ CUSTOM="https://ai.example.com;http://192.168.1.10:3001"
 eq "explicit OPENWEBUI_CORS_ALLOW_ORIGIN is passed through verbatim" \
    "$CUSTOM" "$(cors "$(env_from_example "OPENWEBUI_CORS_ALLOW_ORIGIN=$CUSTOM")")"
 
-eq "root compose renders the same default" "$DEFAULT" "$(cors "$DEFAULT_ENV" root)"
+# Compare with the literal, not with $DEFAULT: if both renders failed they
+# would match each other ("<render failed>") and the check would pass.
+eq "root compose renders the same default" \
+   "http://localhost:3001;http://127.0.0.1:3001;https://ai.localhost" "$(cors "$DEFAULT_ENV" root)"
 
 # The validator helper itself must catch what would crash the container, or
 # the checks above prove nothing.

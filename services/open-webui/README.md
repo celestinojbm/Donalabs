@@ -51,6 +51,7 @@ Set these in the repo-root `.env` (copy from `.env.example`). Only variables tha
 | `OPENWEBUI_OLLAMA_BASE_URL` | Ollama backend URL (maps to `OLLAMA_BASE_URL`) | empty = disabled. Host Ollama: `http://host.docker.internal:11434`; container on `donalabs_edge`: `http://ollama:11434` |
 | `OPENWEBUI_OPENAI_API_BASE_URL` | OpenAI-compatible API base URL (maps to `OPENAI_API_BASE_URL`) | empty = disabled. e.g. `https://api.openai.com/v1`, or a LiteLLM/vLLM/OpenRouter/Groq endpoint |
 | `OPENWEBUI_OPENAI_API_KEY` | API key for the OpenAI-compatible endpoint (maps to `OPENAI_API_KEY`) | empty = disabled |
+| `OPENWEBUI_CORS_ALLOW_ORIGIN` | Browser origins allowed by CORS **and** by the chat websocket, `;`-separated (maps to `CORS_ALLOW_ORIGIN`) | empty = `http://localhost:<OPENWEBUI_HOST_PORT>;http://127.0.0.1:<OPENWEBUI_HOST_PORT>;https://<CADDY_OPENWEBUI_DOMAIN>`. See §8 |
 | `TZ` | Container timezone | `UTC` (global) |
 | `BIND_ADDR` | Host interface the published port binds to | `127.0.0.1` (global) — keep local; expose via Caddy |
 
@@ -124,7 +125,8 @@ In **n8n**, add an OpenAI credential pointing its base URL at `http://open-webui
 
 - **Keep `OPENWEBUI_SECRET_KEY` stable and secret.** It signs sessions and encrypts stored data. Rotating or losing it logs out every user and renders encrypted data unrecoverable. Set it once (`openssl rand -hex 32`) and back it up.
 - **Lock signups after the first user.** Leaving `OPENWEBUI_ENABLE_SIGNUP=true` lets anyone who reaches the port self-register. Flip it to `false` immediately after creating the admin account.
-- **Keep it bound to localhost.** The port publishes on `BIND_ADDR` (default `127.0.0.1`). Do not expose it directly on `0.0.0.0` — front it with **Caddy for HTTPS** (`CADDY_OPENWEBUI_DOMAIN`, default `ai.localhost`) and restrict CORS for any public deployment.
+- **Keep it bound to localhost.** The port publishes on `BIND_ADDR` (default `127.0.0.1`). Do not expose it directly on `0.0.0.0` — front it with **Caddy for HTTPS** (`CADDY_OPENWEBUI_DOMAIN`, default `ai.localhost`).
+- **CORS is restricted by default.** Open WebUI's own default is `*`, which lets any website call the API from a signed-in user's browser. The compose file sets `CORS_ALLOW_ORIGIN` to the three addresses this stack is reached at: `http://localhost:<port>`, `http://127.0.0.1:<port>` and `https://<CADDY_OPENWEBUI_DOMAIN>`, so changing the port or the domain in `.env` updates the list too. The same list gates the Socket.IO server that streams chat replies. If you open the UI from any other address (a LAN IP, a second domain, a non-default HTTPS port), add it to `OPENWEBUI_CORS_ALLOW_ORIGIN` with the full list, `;`-separated, e.g. `http://localhost:3001;https://ai.example.com;http://192.168.1.10:3001`. Otherwise the page loads but the chat never answers. Every entry needs `http://` or `https://` and a host. An entry without them makes the container exit on start.
 - **Treat API keys as credentials.** Per-user keys grant full API access as that user; scope and rotate them, and store them in Vaultwarden rather than in plaintext configs.
 - **SQLite is single-writer.** For production/concurrent load, move to Postgres via `DATABASE_URL` (see Troubleshooting) so you don't hit write contention or corruption under load.
 
@@ -152,6 +154,8 @@ curl -fsS http://localhost:3001/health   # -> 200 {"status":true}
 ## 10. Troubleshooting
 
 - **Everyone logged out / "invalid token" after a restart:** `OPENWEBUI_SECRET_KEY` changed (or was blank and regenerated). Restore the original value and restart.
+- **Page loads but the chat never answers / websocket errors in the browser console:** the address in the browser bar is not in `CORS_ALLOW_ORIGIN`. Add it to `OPENWEBUI_CORS_ALLOW_ORIGIN` (see §8) and recreate the container.
+- **Container exits with `Invalid scheme in CORS_ALLOW_ORIGIN` / `Invalid URL structure`:** an entry in `OPENWEBUI_CORS_ALLOW_ORIGIN` lacks `http(s)://` or a host, or the list has a stray `;`.
 - **No models in the selector:** no backend configured or reachable. Verify `OPENWEBUI_OLLAMA_BASE_URL` / `OPENWEBUI_OPENAI_API_BASE_URL` (+ key), or add a connection in Admin Panel → Settings → Connections.
 - **Can't reach host Ollama (`connection refused`):** use `http://host.docker.internal:11434`, not `http://localhost:11434` (inside the container `localhost` is the container itself). The compose `extra_hosts` entry enables this.
 - **Container Ollama unreachable:** it must be on the `donalabs_edge` network and addressed as `http://ollama:11434` (service name + internal port).

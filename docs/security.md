@@ -51,7 +51,9 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   - Penpot: for public use, remove `disable-email-verification` from `PENPOT_FLAGS`.
 - **Protect admin surfaces.** Vaultwarden's `/admin` is gated by `VW_ADMIN_TOKEN`
   (upgradable to an Argon2 hash). Don't expose Cal.com's Prisma Studio publicly.
-- **Restrict CORS** for public deployments (e.g. Open WebUI's `CORS_ALLOW_ORIGIN`).
+- **Restrict CORS.** Open WebUI ships with `CORS_ALLOW_ORIGIN=*`. Here it defaults to
+  the local host port and the Caddy domain (`OPENWEBUI_CORS_ALLOW_ORIGIN`). Don't set it
+  back to `*` for a public deployment.
 
 ## The yt-dlp wrapper
 

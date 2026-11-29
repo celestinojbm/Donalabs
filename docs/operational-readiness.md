@@ -200,7 +200,7 @@ the stack from operating** — all endpoints returned success.
 | n8n | `self-signed certificate in certificate chain` fetching `https://api.n8n.io/...` | **⚠️ ENV-SPECIFIC** — the test environment routes egress through a TLS-intercepting proxy the container doesn't trust. A normal host does **not** see this; n8n otherwise functions (`/healthz` → 200). |
 | Cal.com | `Missing VAPID keys. Web push notifications are disabled.` | Expected — web push is optional and unconfigured. |
 | Cal.com | non-fatal `controller[kState].transformAlgorithm is not a function` TypeError | Benign upstream Node/undici streams noise; the app is healthy and serving. |
-| Open WebUI | `CORS_ALLOW_ORIGIN='*' — not recommended for production` | Known — **💡 PRODUCTION:** restrict CORS before public exposure. |
+| Open WebUI | `CORS_ALLOW_ORIGIN='*' — not recommended for production` | Known — **💡 PRODUCTION:** restrict CORS before public exposure. **Update (2026-11-29):** the compose file now defaults it to the host port and the Caddy domain (`OPENWEBUI_CORS_ALLOW_ORIGIN`), so this warning no longer appears. Not re-run on a live stack. |
 | Open WebUI | `authlib.jose module is deprecated` | Upstream library deprecation; informational. |
 
 ---

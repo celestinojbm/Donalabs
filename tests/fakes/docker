@@ -38,6 +38,9 @@
 #                      it is started in the background inside one transaction
 #                      that sleeps FAKE_DETACH_SLEEP seconds (default 2) before
 #                      COMMIT, and the signal is sent once its statements ran
+#   FAKE_CONTAINER_ENV if set, a directory: `docker inspect ... C` prints the
+#                      lines of $FAKE_CONTAINER_ENV/C (C's environment, one
+#                      KEY=value per line); no such file = no such container
 #   FAKE_FAIL_ON       ERE; every call whose arguments match it does nothing and
 #                      exits 1 (e.g. a psql -c that fails)
 set -euo pipefail
@@ -183,5 +186,9 @@ case "${1:-}" in
     echo "fake tar of $vol" > "$backup_dir/$name" ;;
   stop) [ "${2:-}" != "${FAKE_STOP_FAIL:-}" ] || { echo "stop: error" >&2; exit 1; } ;;
   start) exit 0 ;;
+  inspect)
+    c="${*: -1}"
+    if [ -n "${FAKE_CONTAINER_ENV:-}" ] && [ -f "$FAKE_CONTAINER_ENV/$c" ]; then cat "$FAKE_CONTAINER_ENV/$c"; exit 0; fi
+    echo "Error: No such object: $c" >&2; exit 1 ;;
   *) echo "fake docker: unsupported: $*" >&2; exit 1 ;;
 esac

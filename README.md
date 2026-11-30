@@ -96,7 +96,7 @@ donalabs/
 ├── design-system/        # shared UI component library + showcase app
 ├── proxy/                # optional Caddy reverse proxy (HTTPS)
 ├── scripts/             # generate-secrets, health, restore, proxy, lib, ...
-├── tests/               # script tests (run.sh, *.test.sh, fakes/docker)
+├── tests/               # script tests (run.sh, *.test.sh, fakes/docker, fakes/crontab)
 ├── backups/             # timestamped backups (git-ignored)
 ├── docs/                # architecture, consuming, security
 ├── .github/workflows/    # CI: ci.yml (entry + "CI OK" gate), design-system.yml, infra.yml
@@ -116,6 +116,7 @@ donalabs/
 | Stop (keep data) | `./stop.sh` · `./stop.sh --down` (remove containers, keep volumes) |
 | Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates) |
 | Back up | `./backup.sh` · `--consistent` (brief downtime, crash-consistent) · `--allow-partial` (subset of the stack) |
+| Schedule backups (cron) | `./scripts/backup-cron.sh install` (03:00 daily) · `--schedule "0 2 * * *"` · `status` · `remove` |
 | Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) |
 | Health check | `./scripts/health.sh` |
 | Reverse proxy (HTTPS) | `./scripts/proxy.sh up` · `down` · `validate` |
@@ -141,6 +142,45 @@ this, a stack left stopped would rotate every good backup away while cron
 reported success. If you deliberately run only part of the stack, use
 `./backup.sh --allow-partial` to accept missing components (real dump/tar errors
 still fail).
+
+Only **one backup runs at a time** per checkout (cron, a manual run, `update.sh`):
+a second one exits **3** without touching anything. Two at once would share a
+timestamped folder, and retention would count the other run's half-written
+folder as a good backup and prune a complete one in its place. The lock
+(`backups/.backup.lock`, via `flock` from util-linux) is released when the
+backup's processes exit, even after `kill -9`. Without `flock` backup.sh warns
+and runs unlocked.
+
+#### Scheduling
+
+```bash
+./scripts/backup-cron.sh install                         # 03:00 every day
+./scripts/backup-cron.sh install --schedule "30 2 * * *" --consistent
+./scripts/backup-cron.sh status                          # job + last run
+./scripts/backup-cron.sh status --max-age 26             # for a monitor
+./scripts/backup-cron.sh remove
+```
+
+`install` adds a marked block to the crontab of the **user running it** and
+replaces it on re-runs; every other line of that crontab is kept as it was. It
+refuses (and changes nothing) if `crontab -l` fails for any reason other than
+"no crontab", if the markers were edited into an unpaired state, if `.env` is
+missing, or if this user cannot run `docker info` (so install it as root or as a
+member of the `docker` group). The schedule is in the host's **local time**;
+backup folders are named in UTC. The job puts the directory of `docker` on
+`PATH`, because cron's default `PATH` is only `/usr/bin:/bin`. Each checkout has
+its own block, so two checkouts on one host do not touch each other's job. If you
+move the checkout, run `install` again from the new path.
+
+Each scheduled run appends backup.sh's output to `backups/backup.log` (mode
+600) and records the result in `backups/.cron-last-run`. It prints nothing when
+the backup is complete and one line on stderr when it is not, so with a working
+`MAILTO` cron mails you only failures. `status` exits **0** when the job is
+installed and the last run was complete (or there has been none yet), and **1**
+when the job is missing, the last run failed or was skipped (another backup held
+the lock), or, with `--max-age HOURS`, when there is no complete scheduled
+backup newer than that. That last check is what catches a cron daemon that is
+not running at all; `status` also warns if it sees no `cron`/`crond` process.
 
 ### Restoring
 
@@ -205,11 +245,8 @@ just produce a warning.
 It exits **0 only if everything in the backup was restored**; otherwise it lists
 what was not restored and exits 1.
 
-Schedule it with cron:
-
-```bash
-0 3 * * *  cd /path/to/donalabs && ./backup.sh >> backups/backup.log 2>&1
-```
+Schedule backups with `./scripts/backup-cron.sh install` (see
+[Scheduling](#scheduling)).
 
 ---
 
@@ -263,7 +300,7 @@ pnpm install --frozen-lockfile && pnpm typecheck && pnpm lint && pnpm build
 docker compose config -q                            # root (include of all services)
 for f in services/*/docker-compose.yml; do (cd "$(dirname "$f")" && docker compose --env-file "$OLDPWD/.env" config -q); done
 docker compose -f proxy/docker-compose.yml --env-file .env config -q
-shellcheck --severity=warning --external-sources start.sh stop.sh update.sh backup.sh scripts/*.sh services/ytdlp/ytdlp.sh services/plausible/start-plausible.sh tests/*.sh tests/fakes/docker
+shellcheck --severity=warning --external-sources start.sh stop.sh update.sh backup.sh scripts/*.sh services/ytdlp/ytdlp.sh services/plausible/start-plausible.sh tests/*.sh tests/fakes/docker tests/fakes/crontab
 ./tests/run.sh                                      # script tests (fake docker, no daemon)
 
 # CI routing + gate (from repo root)
@@ -326,4 +363,5 @@ Highlights (full checklist in [`docs/security.md`](docs/security.md)):
 4. Point a model provider at **Open WebUI** (Ollama or an OpenAI-compatible API).
 5. For public access, set real domains + `CADDY_ACME_EMAIL` in `.env` and run
    `./scripts/proxy.sh up`.
-6. Schedule `./backup.sh` via cron.
+6. Schedule backups: `./scripts/backup-cron.sh install`, then check
+   `./scripts/backup-cron.sh status` the next day.

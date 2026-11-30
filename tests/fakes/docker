@@ -23,6 +23,7 @@
 #                      Any other absolute path (or a "..") in the command is
 #                      refused, so a buggy script cannot delete host files.
 #                      Unset: `docker run` only writes a placeholder tarball.
+#   FAKE_INFO_FAIL     if set, `docker info` fails (daemon unreachable)
 #   FAKE_LOG           file every invocation is appended to (one line per call)
 #   FAKE_KILL_ON       ERE; the first call whose arguments match it runs normally
 #                      and then sends SIGTERM to the calling script ($PPID), as
@@ -116,7 +117,7 @@ run_mapped() {
 }
 
 case "${1:-}" in
-  info) exit 0 ;;
+  info) [ -z "${FAKE_INFO_FAIL:-}" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; exit 0 ;;
   compose) [ "${2:-}" = "version" ] && { echo "Docker Compose version v2-fake"; exit 0; }; exit 0 ;;
   ps)
     # One printf = one write: a reader that exits early (grep -q) cannot SIGPIPE

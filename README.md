@@ -95,7 +95,7 @@ donalabs/
 │   (each has its own docker-compose.yml and README.md)
 ├── design-system/        # shared UI component library + showcase app
 ├── proxy/                # optional Caddy reverse proxy (HTTPS)
-├── scripts/             # generate-secrets, health, restore, proxy, lib, ...
+├── scripts/             # generate-secrets, health, restore, signups, proxy, lib, ...
 ├── tests/               # script tests (run.sh, *.test.sh, fakes/docker)
 ├── backups/             # timestamped backups (git-ignored)
 ├── docs/                # architecture, consuming, security
@@ -118,6 +118,7 @@ donalabs/
 | Back up | `./backup.sh` · `--consistent` (brief downtime, crash-consistent) · `--allow-partial` (subset of the stack) |
 | Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) |
 | Health check | `./scripts/health.sh` |
+| Close / check signups | `./scripts/signups.sh lock` · `status` (exit 2 if any is open) · `unlock <service>` |
 | Reverse proxy (HTTPS) | `./scripts/proxy.sh up` · `down` · `validate` |
 | Create shared network | `./scripts/init-network.sh` (also done by `start.sh`) |
 
@@ -310,7 +311,8 @@ Highlights (full checklist in [`docs/security.md`](docs/security.md)):
 
 - Secrets live only in `.env` (git-ignored, `chmod 600`) and are generated locally.
 - Ports bind to `127.0.0.1` by default; public exposure goes through Caddy with TLS.
-- Lock down first-run signups after creating your account in each service.
+- Lock down first-run signups after creating your account in each service
+  (`./scripts/signups.sh lock`).
 - **Store all the services' admin credentials and API keys in Vaultwarden** — it
   is the central secrets manager for the platform.
 - Keep encryption keys (`N8N_ENCRYPTION_KEY`, `CALCOM_ENCRYPTION_KEY`,
@@ -321,7 +323,8 @@ Highlights (full checklist in [`docs/security.md`](docs/security.md)):
 ## Next steps
 
 1. Run `./scripts/generate-secrets.sh` and `./start.sh`.
-2. Create your account in each service and lock down signups.
+2. Create your account in each service, then close signups:
+   `./scripts/signups.sh lock` (and `./scripts/signups.sh status` to check).
 3. Save every service's admin credentials into **Vaultwarden**.
 4. Point a model provider at **Open WebUI** (Ollama or an OpenAI-compatible API).
 5. For public access, set real domains + `CADDY_ACME_EMAIL` in `.env` and run

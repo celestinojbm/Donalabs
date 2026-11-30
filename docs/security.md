@@ -48,10 +48,11 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   sets the values below in `.env` and recreates the running containers that
   still have signups open. `./scripts/signups.sh status` checks both `.env` and
   the running containers, and exits 2 if anything is open (usable from cron).
-  - `VW_SIGNUPS_ALLOWED=false` (Vaultwarden)
+  - `VW_SIGNUPS_ALLOWED=false` (Vaultwarden; saving anything in `/admin` writes
+    `config.json`, which overrides `.env`: check "Allow new signups" there too)
   - `PLAUSIBLE_DISABLE_REGISTRATION=true` (Plausible)
-  - `OPENWEBUI_ENABLE_SIGNUP=false` (Open WebUI; a value saved later in its
-    Admin Panel overrides `.env`)
+  - `OPENWEBUI_ENABLE_SIGNUP=false` (Open WebUI; once its Admin Panel settings
+    are saved, even for another field, the stored value overrides `.env`)
   - `disable-registration` in `PENPOT_FLAGS`, instead of `enable-registration`
     (Penpot registers by default: just removing `enable-registration` leaves it open)
   - Cal.com has no switch here: keep it on `127.0.0.1` or behind Caddy.

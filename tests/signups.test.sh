@@ -186,6 +186,16 @@ run unlock vaultwarden plausible open-webui --no-apply
 check "unlock several: VW true / Plausible false / Open WebUI true" \
   [ "$(val VW_SIGNUPS_ALLOWED)/$(val PLAUSIBLE_DISABLE_REGISTRATION)/$(val OPENWEBUI_ENABLE_SIGNUP)" = "true/false/true" ]
 
+# A glob character in PENPOT_FLAGS is kept literally, never expanded to the
+# names of files in the current directory.
+new_sandbox
+sed -i -E 's/^PENPOT_FLAGS=.*/PENPOT_FLAGS="enable-registration enable-mcp *"/' "$E"
+touch "$SB/scripts/glob-canary"
+set +e; OUT="$(cd "$SB/scripts" && sig lock penpot --no-apply 2>&1)"; RC=$?; set -e
+check "lock penpot with '*' in PENPOT_FLAGS: exit 0" [ "$RC" -eq 0 ]
+check "lock penpot with '*' in PENPOT_FLAGS: kept literally, not globbed" \
+  [ "$(val PENPOT_FLAGS)" = "enable-mcp * disable-registration" ]
+
 # --- which values count as closed ---------------------------------------------
 # Each case: service|key|value|expected (closed or open). Unknown values must
 # be reported OPEN: that is the safe side for a security check.

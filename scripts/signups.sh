@@ -36,9 +36,12 @@
 # one in force. `lock` also recreates such stale containers.
 #
 # Limits, stated rather than hidden:
-#   * Open WebUI keeps ENABLE_SIGNUP in its database once an admin saves it in
-#     Admin Panel -> Settings; from then on that value wins over .env. Check it
-#     there too.
+#   * Open WebUI keeps ENABLE_SIGNUP in its database once an admin saves its
+#     Admin Panel -> Settings page (saving any field there stores it too); from
+#     then on that value wins over .env. Check it there too.
+#   * Vaultwarden: saving anything in /admin writes /data/config.json, whose
+#     values (SIGNUPS_ALLOWED included) win over .env. Check "Allow new
+#     signups" in /admin too.
 #   * Cal.com has no signup switch in this stack (keep it on 127.0.0.1 / behind
 #     Caddy) and n8n has no open signup; neither is handled here.
 # =============================================================================
@@ -113,6 +116,7 @@ is_closed() {
 # Penpot keeps its other flags and only swaps the registration one.
 target_value() {
   local svc="$1" want="$2" cur="$3" w out=""
+  local -a words=()
   case "$svc:$want" in
     vaultwarden:closed) echo false ;;
     vaultwarden:open)   echo true ;;
@@ -121,7 +125,10 @@ target_value() {
     open-webui:closed)  echo false ;;
     open-webui:open)    echo true ;;
     penpot:*)
-      for w in $cur; do
+      # read -a splits on whitespace WITHOUT globbing: an unquoted `for w in
+      # $cur` would turn a `*` in PENPOT_FLAGS into file names in .env.
+      read -ra words <<< "$cur" || true
+      for w in "${words[@]}"; do
         case "$w" in enable-registration|disable-registration) ;; *) out+="$w " ;; esac
       done
       if [ "$want" = closed ]; then out+="disable-registration"; else out="enable-registration $out"; fi
@@ -246,7 +253,7 @@ cmd_status() {
     done
   done
   [ "$docker_ok" -eq 1 ] || echo "  (Docker unreachable: running containers not checked)"
-  echo "  (Open WebUI: an admin setting saved in its UI overrides both)"
+  echo "  (Open WebUI Admin Panel and Vaultwarden /admin: a setting saved there overrides both)"
   if [ "$any_open" -eq 1 ]; then
     echo "  close them with: ./scripts/signups.sh lock"
     return 2

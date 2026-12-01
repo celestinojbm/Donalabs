@@ -21,7 +21,17 @@ if [ "${1:-}" = "--no-backup" ]; then DO_BACKUP=0; shift; fi
 
 if [ "$DO_BACKUP" -eq 1 ]; then
   info "taking a safety backup before updating..."
-  "${DONALABS_ROOT}/backup.sh" || warn "backup failed — continuing (use --no-backup to skip intentionally)"
+  backup_rc=0
+  "${DONALABS_ROOT}/backup.sh" || backup_rc=$?
+  if [ "$backup_rc" -eq 3 ]; then
+    # Another backup (e.g. the cron job) holds the lock. Updating now would mean
+    # no pre-update backup of our own AND recreating containers in the middle of
+    # that backup's pg_dump/tar, which would leave it INCOMPLETE too.
+    err "another backup is running (backups/.backup.lock): not updating while it runs"
+    err "re-run ./update.sh when it has finished, or use --no-backup to skip the backup"
+    exit 1
+  fi
+  [ "$backup_rc" -eq 0 ] || warn "backup failed — continuing (use --no-backup to skip intentionally)"
 fi
 
 info "pulling images..."

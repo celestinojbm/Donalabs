@@ -178,6 +178,52 @@ check "typo'd flag exits 2" [ "$RC" -eq 2 ]
 check "typo'd flag creates no backup" [ "$(count_dirs)" -eq 0 ]
 rm -rf "$SB"
 
+# --- 10. one backup at a time (lock) -----------------------------------------
+new_sandbox
+old_backups 2
+exec 8>>"$SB/backups/.backup.lock"
+flock -n 8                     # "another backup" holds the lock
+run_backup
+check "second backup while one runs exits 3" [ "$RC" -eq 3 ]
+check "second backup creates no folder" [ "$(count_dirs)" -eq 2 ]
+check "second backup touches no container" bash -c '! grep -qE "^(ps|exec|run|stop|volume)( |$)" "$1"' _ "$FAKE_LOG"
+check "second backup says another one is running" grep -q 'another backup is already running' <<< "$OUT"
+exec 8>&-                      # the other backup ends
+run_backup
+check "after the lock is released the backup runs (exit 0)" [ "$RC" -eq 0 ]
+run_backup
+check "a leftover lock file does not block the next backup" [ "$RC" -eq 0 ]
+# A holder that takes the lock and then becomes `sleep` (same pid), so kill -9
+# ends the only process with the file open.
+bash -c 'exec 9>>"$1"; flock -n 9 || exit 1; exec sleep 30' _ "$SB/backups/.backup.lock" & HOLDER=$!
+for _ in $(seq 50); do [ "$(ps -o comm= -p "$HOLDER" 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+run_backup
+check "backup while a live process holds the lock exits 3" [ "$RC" -eq 3 ]
+kill -9 "$HOLDER" 2>/dev/null || true; wait "$HOLDER" 2>/dev/null || true
+run_backup
+check "a lock held by a process killed with -9 does not block" [ "$RC" -eq 0 ]
+check "the lock file is not mistaken for a backup folder by retention" [ -f "$SB/backups/.backup.lock" ]
+rm -rf "$SB"
+
+# --- 11. the lock works across users (root's cron job + a user's manual run) ----
+# Created 0644 even under umask 077 (what backup-cron.sh run uses), so another
+# user can open it; a lock file it cannot write is opened read-only and still
+# locks (as root, -w is always true, so the read-only path runs only in CI).
+new_sandbox
+set +e; OUT="$(cd "$SB" && umask 077 && PATH="$SB/bin:$PATH" ./backup.sh 2>&1)"; RC=$?; set -e
+check "backup under umask 077 exits 0" [ "$RC" -eq 0 ]
+check "lock file is 0644 even under umask 077" [ "$(stat -c %a "$SB/backups/.backup.lock")" = 644 ]
+chmod 444 "$SB/backups/.backup.lock"   # as if another user owned it
+run_backup
+check "read-only lock file: backup still runs (exit 0)" [ "$RC" -eq 0 ]
+check "read-only lock file: no 'cannot open' warning" bash -c '! grep -q "cannot open backups/.backup.lock" <<< "$1"' _ "$OUT"
+exec 8<"$SB/backups/.backup.lock"
+flock -n 8                     # held through a read-only fd, as the other user would
+run_backup
+check "lock held via a read-only fd blocks a second backup (exit 3)" [ "$RC" -eq 3 ]
+exec 8<&-
+rm -rf "$SB"
+
 echo
 echo "backup.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

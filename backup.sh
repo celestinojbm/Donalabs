@@ -20,7 +20,10 @@
 #                   "STATUS: INCOMPLETE"
 #
 # Exit status: 0 when the backup is complete, 1 when it is INCOMPLETE (anything
-# skipped or failed), so cron mail / update.sh notice it. An incomplete backup is
+# skipped or failed), so cron mail / update.sh notice it, 2 for a usage error, 3
+# when another backup of this checkout is still running (nothing is touched: two
+# at once would share a timestamped folder or let one prune while the other is
+# still writing; needs flock, from util-linux). An incomplete backup is
 # kept for inspection but NEVER triggers retention: old backups are pruned only
 # after a complete one, so a stopped stack cannot rotate good backups away.
 #
@@ -52,6 +55,30 @@ RETENTION="${BACKUP_RETENTION:-7}"
 if ! [[ "$RETENTION" =~ ^[0-9]+$ ]] || [ "$RETENTION" -lt 1 ]; then
   err "BACKUP_RETENTION must be an integer >= 1 (got '${RETENTION}')"
   exit 2
+fi
+
+# One backup at a time (cron, a manual run, update.sh). The lock lives on fd 9 and
+# is released when this process and its children exit, even after kill -9, so a
+# leftover lock file never blocks the next run.
+# The file is created 0644 whatever the umask, and opened read-only when it is
+# not writable (flock needs no write access): root's cron job (umask 077) and a
+# user's manual run or update.sh must both be able to take the same lock.
+mkdir -p "${DONALABS_ROOT}/backups"
+LOCK_FILE="${DONALABS_ROOT}/backups/.backup.lock"
+if command -v flock >/dev/null 2>&1; then
+  [ -e "$LOCK_FILE" ] || ( umask 022; : >> "$LOCK_FILE" ) 2>/dev/null || true
+  lock_fd=0
+  if [ -w "$LOCK_FILE" ]; then exec 9>>"$LOCK_FILE"; lock_fd=1
+  elif [ -r "$LOCK_FILE" ]; then exec 9<"$LOCK_FILE"; lock_fd=1
+  fi
+  if [ "$lock_fd" -eq 0 ]; then
+    warn "cannot open backups/.backup.lock (owner/mode?): running without the one-backup-at-a-time lock"
+  elif ! flock -n 9; then
+    err "another backup is already running (lock: backups/.backup.lock); not starting a second one"
+    exit 3
+  fi
+else
+  warn "flock not found (util-linux): cannot stop two backups from running at once"
 fi
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)"

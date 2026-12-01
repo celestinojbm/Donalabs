@@ -244,8 +244,11 @@ check "status, never run: says so" grep -q 'no scheduled run recorded' <<< "$OUT
 bc status --max-age 26
 check "status --max-age, never run: exits 1" [ "$RC" -eq 1 ]
 
+umask 022   # a manual backup here makes 0755 folders; a scheduled one must too
 bc run
 check "run, complete backup: exits 0" [ "$RC" -eq 0 ]
+check "run: backup folder has the caller's umask (0755), like a manual run" \
+  [ "$(stat -c %a "$(dirname "$(grep -lx 'STATUS: COMPLETE' "$CO"/backups/*/MANIFEST.txt)")")" = 755 ]
 check "run, complete backup: prints nothing (no cron mail)" bash -c '[ -z "$1" ] && [ -z "$2" ]' _ "$OUT" "$ERR"
 check "run: backup.sh output appended to backups/backup.log" grep -q 'backup complete' "$CO/backups/backup.log"
 check "run: log records the exit code" grep -qx '===== exit 0' "$CO/backups/backup.log"

@@ -205,6 +205,25 @@ check "a lock held by a process killed with -9 does not block" [ "$RC" -eq 0 ]
 check "the lock file is not mistaken for a backup folder by retention" [ -f "$SB/backups/.backup.lock" ]
 rm -rf "$SB"
 
+# --- 11. the lock works across users (root's cron job + a user's manual run) ----
+# Created 0644 even under umask 077 (what backup-cron.sh run uses), so another
+# user can open it; a lock file it cannot write is opened read-only and still
+# locks (as root, -w is always true, so the read-only path runs only in CI).
+new_sandbox
+set +e; OUT="$(cd "$SB" && umask 077 && PATH="$SB/bin:$PATH" ./backup.sh 2>&1)"; RC=$?; set -e
+check "backup under umask 077 exits 0" [ "$RC" -eq 0 ]
+check "lock file is 0644 even under umask 077" [ "$(stat -c %a "$SB/backups/.backup.lock")" = 644 ]
+chmod 444 "$SB/backups/.backup.lock"   # as if another user owned it
+run_backup
+check "read-only lock file: backup still runs (exit 0)" [ "$RC" -eq 0 ]
+check "read-only lock file: no 'cannot open' warning" bash -c '! grep -q "cannot open backups/.backup.lock" <<< "$1"' _ "$OUT"
+exec 8<"$SB/backups/.backup.lock"
+flock -n 8                     # held through a read-only fd, as the other user would
+run_backup
+check "lock held via a read-only fd blocks a second backup (exit 3)" [ "$RC" -eq 3 ]
+exec 8<&-
+rm -rf "$SB"
+
 echo
 echo "backup.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

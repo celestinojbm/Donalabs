@@ -60,10 +60,20 @@ fi
 # One backup at a time (cron, a manual run, update.sh). The lock lives on fd 9 and
 # is released when this process and its children exit, even after kill -9, so a
 # leftover lock file never blocks the next run.
+# The file is created 0644 whatever the umask, and opened read-only when it is
+# not writable (flock needs no write access): root's cron job (umask 077) and a
+# user's manual run or update.sh must both be able to take the same lock.
 mkdir -p "${DONALABS_ROOT}/backups"
+LOCK_FILE="${DONALABS_ROOT}/backups/.backup.lock"
 if command -v flock >/dev/null 2>&1; then
-  exec 9>>"${DONALABS_ROOT}/backups/.backup.lock"
-  if ! flock -n 9; then
+  [ -e "$LOCK_FILE" ] || ( umask 022; : >> "$LOCK_FILE" ) 2>/dev/null || true
+  lock_fd=0
+  if [ -w "$LOCK_FILE" ]; then exec 9>>"$LOCK_FILE"; lock_fd=1
+  elif [ -r "$LOCK_FILE" ]; then exec 9<"$LOCK_FILE"; lock_fd=1
+  fi
+  if [ "$lock_fd" -eq 0 ]; then
+    warn "cannot open backups/.backup.lock (owner/mode?): running without the one-backup-at-a-time lock"
+  elif ! flock -n 9; then
     err "another backup is already running (lock: backups/.backup.lock); not starting a second one"
     exit 3
   fi

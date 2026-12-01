@@ -149,7 +149,9 @@ timestamped folder, and retention would count the other run's half-written
 folder as a good backup and prune a complete one in its place. The lock
 (`backups/.backup.lock`, via `flock` from util-linux) is released when the
 backup's processes exit, even after `kill -9`. Without `flock` backup.sh warns
-and runs unlocked.
+and runs unlocked. If `update.sh` finds a backup running, it does **not** update
+(exit 1): it would have no backup of its own and would recreate containers in
+the middle of the other one. Re-run it afterwards, or pass `--no-backup`.
 
 #### Scheduling
 

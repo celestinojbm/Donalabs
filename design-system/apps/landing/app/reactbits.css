@@ -1,0 +1,10 @@
+/* Safety net for the word reveal. GSAP already skips the animation when the
+   user asks for less motion; this keeps a revealed heading fully visible if an
+   inline style is left behind. */
+@media (prefers-reduced-motion: reduce) {
+  .rb-reveal [data-piece] {
+    opacity: 1 !important;
+    filter: none !important;
+    transform: none !important;
+  }
+}

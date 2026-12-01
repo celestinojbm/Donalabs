@@ -712,6 +712,59 @@ run_restore no "$BK"
 check "the default (2) does not warn" not grep -q 'turns out wrong' <<< "$OUT"
 check "the old-copy listing before the prompt is read-only and does not count as touching" not touched_data
 
+# --- 18. one backup or restore at a time (backups/.backup.lock, shared with backup.sh)
+new_sandbox
+take_backup
+LOCK="$SB/backups/.backup.lock"
+exec 6>>"$LOCK"
+flock -n 6                     # "a backup or another restore" holds the lock
+run_restore yes "$BK"
+check "restore while the lock is held exits 3" [ "$RC" -eq 3 ]
+check "restore while the lock is held touches no data" not touched_data
+check "restore while the lock is held does not ask for confirmation" not grep -q "Type 'yes'" <<< "$OUT"
+check "restore while the lock is held says why" grep -q 'a backup or another restore is running' <<< "$OUT"
+exec 6>&-                      # the other one ends
+run_restore yes "$BK"
+check "after the lock is released the restore runs (exit 0)" [ "$RC" -eq 0 ]
+run_restore yes "$BK"
+check "a leftover lock file does not block the next restore" [ "$RC" -eq 0 ]
+exec 6<"$LOCK"
+flock -n 6                     # held through a read-only fd, as another user would
+run_restore yes "$BK"
+check "lock held via a read-only fd blocks the restore (exit 3)" [ "$RC" -eq 3 ]
+exec 6<&-
+chmod 444 "$LOCK"              # as if another user owned it
+run_restore yes "$BK"
+check "read-only lock file: restore still runs (exit 0)" [ "$RC" -eq 0 ]
+check "read-only lock file: no 'cannot open' warning" not grep -q 'cannot open backups/.backup.lock' <<< "$OUT"
+rm -f "$LOCK"
+umask_was="$(umask)"; umask 077
+run_restore yes "$BK"
+umask "$umask_was"
+check "restore under umask 077 exits 0" [ "$RC" -eq 0 ]
+check "lock file is 0644 even under umask 077 (root's cron + a user share it)" [ "$(stat -c %a "$LOCK")" = 644 ]
+
+# The lock must still be held when data is touched. restore.sh reuses fds 8/9
+# for its exit trap; a lock on either would be dropped right before the restore.
+# A docker wrapper records, for every call, whether a fresh open of the lock
+# file could take it (FREE) or not (HELD).
+mv "$SB/bin/docker" "$SB/bin/docker.real"
+cat > "$SB/bin/docker" <<EOF
+#!/usr/bin/env bash
+if flock -n "$LOCK" true 2>/dev/null; then s=FREE; else s=HELD; fi
+printf '%s %s\n' "\$s" "\$*" >> "$SB/lockstate.log"
+exec "$SB/bin/docker.real" "\$@"
+EOF
+chmod +x "$SB/bin/docker"
+: > "$SB/lockstate.log"
+run_restore yes "$BK"
+check "restore with the lock probe exits 0" [ "$RC" -eq 0 ]
+check "the probe sees the lock free before restore.sh takes it" grep -q '^FREE info' "$SB/lockstate.log"
+check "the probe saw the calls that write data" grep -Eq '^[A-Z]+ (exec -i |run |stop |start )' "$SB/lockstate.log"
+check_none "every call that writes data runs with the lock held" \
+  "$(grep -E '^FREE (exec -i |exec [^ ]+ psql .*application_name=donalabs-restore |run |stop |start )' "$SB/lockstate.log" | sed 's/^/ /' | tr '\n' ';')"
+check "the lock is free again once restore.sh exits" flock -n "$LOCK" true
+
 echo
 echo "restore.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

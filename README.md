@@ -193,6 +193,15 @@ asking for confirmation it checks, without touching anything, that
 `MANIFEST.txt` says `STATUS: COMPLETE` (otherwise it refuses unless you pass
 `--allow-incomplete`) and that every dump and tarball is readable.
 
+Only **one restore runs at a time**, and never alongside a backup of the same
+checkout: both take `backups/.backup.lock` (via `flock` from util-linux), so a
+restore that finds it held exits **3** without touching anything (a backup would
+dump half-restored databases, or its retention could delete the folder being
+restored from). The restore holds the lock from before it reads the backup until
+it exits, including while it waits for you to type `yes`, so a scheduled backup
+that fires meanwhile is skipped. The lock is released when the process exits,
+even after `kill -9`. Without `flock` the restore warns and runs unlocked.
+
 It also compares the **encryption keys** in `.env` with the backup's
 `env.backup` (values are compared, never printed). n8n, Cal.com, Plausible
 (2FA) and Open WebUI encrypt part of their data with a key from `.env`; restored

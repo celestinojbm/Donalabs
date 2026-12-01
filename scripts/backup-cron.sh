@@ -153,7 +153,16 @@ cmd_install() {
   command -v flock >/dev/null 2>&1 \
     || warn "flock not found (util-linux): backup.sh cannot stop two backups from running at once"
 
-  local line="${schedule} PATH='${docker_dir}:${STD_PATH}' '${SELF}' run${args}"
+  # cron does not inherit this shell's environment: the daemon `docker info`
+  # just reached through DOCKER_HOST/DOCKER_CONTEXT (rootless Docker, a context)
+  # must be named in the line, or every scheduled run talks to the default socket.
+  local envs="PATH='${docker_dir}:${STD_PATH}'" v
+  for v in DOCKER_HOST DOCKER_CONTEXT; do
+    [ -n "${!v:-}" ] || continue
+    safe_path "${!v}" || { err "${v} contains ', % or a newline, which cron cannot pass: ${!v}"; exit 1; }
+    envs="${envs} ${v}='${!v}'"
+  done
+  local line="${schedule} ${envs} '${SELF}' run${args}"
   local cur rest old new
   new_tmp cur rest old new
   read_crontab "$cur"

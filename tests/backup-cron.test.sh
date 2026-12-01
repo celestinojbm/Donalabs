@@ -25,6 +25,7 @@ mkdir -p "$BIN"
 cp "$HERE/fakes/docker" "$HERE/fakes/crontab" "$BIN/"
 chmod +x "$BIN/docker" "$BIN/crontab"
 export FAKE_CRONTAB_FILE="$TOP/crontab"
+unset DOCKER_HOST DOCKER_CONTEXT   # the runner's own daemon settings must not leak into install
 
 # new_checkout DIR: the repo bits backup-cron.sh and backup.sh need, plus a .env.
 new_checkout() {
@@ -317,6 +318,29 @@ check "cron-style run prints nothing" [ -z "$CRON_OUT" ]
 check "cron-style run wrote a complete backup" [ "$(grep -lx 'STATUS: COMPLETE' "$CO"/backups/*/MANIFEST.txt | wc -l)" -eq 1 ]
 check "cron-style run recorded exit 0" bash -c 'read -r _ r _ < "$1" && [ "$r" = 0 ]' _ "$CO/backups/.cron-last-run"
 rm -rf "$CO"
+
+# --- 10. DOCKER_HOST (rootless Docker) reaches the cron line ----------------------
+# install checks `docker info` with the caller's environment; cron has none of
+# it, so the daemon address must be in the line or every scheduled run fails.
+reset
+check "no DOCKER_HOST: none in the line" bash -c '! grep -q "DOCKER_HOST" <<< "$1"' _ "$(bc install; job_line "$CO")"
+export FAKE_DOCKER_HOST="unix:///run/user/1000/docker.sock"
+DOCKER_HOST="$FAKE_DOCKER_HOST" bc install --schedule "@daily"
+check "DOCKER_HOST set: install exits 0" [ "$RC" -eq 0 ]
+L="$(job_line "$CO")"
+check "DOCKER_HOST set: written to the line" grep -qF -- "DOCKER_HOST='$FAKE_DOCKER_HOST'" <<< "$L"
+set +e
+CRON_OUT="$(cd "$TOP" && env -i HOME="$TOP" LOGNAME=test SHELL=/bin/sh PATH=/usr/bin:/bin \
+  FAKE_DOCKER_HOST="$FAKE_DOCKER_HOST" FAKE_RUNNING="$FAKE_RUNNING" FAKE_VOLUMES="$FAKE_VOLUMES" FAKE_LOG="$FAKE_LOG" \
+  /bin/sh -c "${L#@daily }" < /dev/null 2>&1)"
+CRON_RC=$?
+set -e
+check "DOCKER_HOST set: cron-style run reaches the daemon (exit 0)" [ "$CRON_RC" -eq 0 ]
+check "DOCKER_HOST set: cron-style run prints nothing" [ -z "$CRON_OUT" ]
+unset FAKE_DOCKER_HOST
+rm -f "$FAKE_CRONTAB_FILE"
+DOCKER_HOST="tcp://h:2375/%x" bc install
+check "DOCKER_HOST with %: install exits 1, nothing written" bash -c '[ "$1" -eq 1 ] && [ ! -e "$2" ]' _ "$RC" "$FAKE_CRONTAB_FILE"
 
 echo
 echo "backup-cron.sh: $PASS passed, $FAIL failed"

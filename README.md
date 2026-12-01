@@ -170,7 +170,9 @@ refuses (and changes nothing) if `crontab -l` fails for any reason other than
 missing, or if this user cannot run `docker info` (so install it as root or as a
 member of the `docker` group). The schedule is in the host's **local time**;
 backup folders are named in UTC. The job puts the directory of `docker` on
-`PATH`, because cron's default `PATH` is only `/usr/bin:/bin`. Each checkout has
+`PATH`, because cron's default `PATH` is only `/usr/bin:/bin`, and carries
+`DOCKER_HOST` / `DOCKER_CONTEXT` if they are set when you run `install` (rootless
+Docker), because cron does not inherit your shell's environment. Each checkout has
 its own block, so two checkouts on one host do not touch each other's job. If you
 move the checkout, run `install` again from the new path.
 

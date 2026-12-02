@@ -765,6 +765,36 @@ check_none "every call that writes data runs with the lock held" \
   "$(grep -E '^FREE (exec -i |exec [^ ]+ psql .*application_name=donalabs-restore |run |stop |start )' "$SB/lockstate.log" | sed 's/^/ /' | tr '\n' ';')"
 check "the lock is free again once restore.sh exits" flock -n "$LOCK" true
 
+# The prompt runs with the lock held: a forgotten prompt must not skip backups
+# forever. RESTORE_CONFIRM_TIMEOUT bounds it; input still open, nothing typed.
+new_sandbox
+take_backup
+LOCK="$SB/backups/.backup.lock"
+: > "$FAKE_LOG"
+mkfifo "$SB/stdin"
+set +e
+( RESTORE_CONFIRM_TIMEOUT=1 PATH="$SB/bin:$PATH" "$SB/scripts/restore.sh" "$BK" \
+    < "$SB/stdin" > "$SB/restore.out" 2>&1; echo "$?" > "$SB/restore.rc" ) &
+exec 6> "$SB/stdin"            # the input stays open: only the timeout can end the prompt
+for _ in $(seq 50); do [ -e "$SB/restore.rc" ] && break; sleep 0.1; done
+ended_with_input_open=0; [ -e "$SB/restore.rc" ] && ended_with_input_open=1
+exec 6>&-
+wait
+RC="$(cat "$SB/restore.rc")" OUT="$(cat "$SB/restore.out")"
+set -e
+check "no answer: the prompt times out while its input is still open" [ "$ended_with_input_open" -eq 1 ]
+check "no answer within RESTORE_CONFIRM_TIMEOUT exits 1" [ "$RC" -eq 1 ]
+check "no answer within RESTORE_CONFIRM_TIMEOUT says so" grep -q 'nothing typed within 1s' <<< "$OUT"
+check "no answer within RESTORE_CONFIRM_TIMEOUT touches no data" not touched_data
+check "no answer within RESTORE_CONFIRM_TIMEOUT releases the lock" flock -n "$LOCK" true
+for bad in 0 abc -5 86401 123456; do
+  RESTORE_CONFIRM_TIMEOUT="$bad" run_restore yes "$BK"
+  check "RESTORE_CONFIRM_TIMEOUT=$bad is rejected before anything (exit 1, no prompt, untouched)" \
+    bash -c "[ $RC -eq 1 ] && ! grep -Eq '^(exec |run |stop |start )' '$FAKE_LOG' && ! grep -q \"Type 'yes'\" <<< \"\$1\" && grep -q RESTORE_CONFIRM_TIMEOUT <<< \"\$1\"" _ "$OUT"
+done
+RESTORE_CONFIRM_TIMEOUT=86400 run_restore yes "$BK"
+check "RESTORE_CONFIRM_TIMEOUT=86400 is accepted (exit 0)" [ "$RC" -eq 0 ]
+
 echo
 echo "restore.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

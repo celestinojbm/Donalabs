@@ -16,6 +16,8 @@
 #   RESTORE_KEEP_PREVIOUS  (env or .env, default 2, integer 1-9999) how many old
 #                          copies <db>__pre_restore_<timestamp> to keep per
 #                          database; older ones are dropped after a restore.
+#   RESTORE_CONFIRM_TIMEOUT (env, default 600, integer 1-86400) seconds to wait
+#                          for the 'yes'; no answer by then aborts, untouched.
 #
 # Restores Postgres logical dumps and named-volume tarballs. The databases must
 # be running. Every file is integrity-checked BEFORE anything is touched, and the
@@ -71,6 +73,14 @@ load_env
 KEEP_PREVIOUS="${RESTORE_KEEP_PREVIOUS:-2}"
 if ! [[ "$KEEP_PREVIOUS" =~ ^[0-9]{1,4}$ ]] || [ "$KEEP_PREVIOUS" -lt 1 ]; then
   err "RESTORE_KEEP_PREVIOUS must be an integer >= 1 and <= 9999 (got '${KEEP_PREVIOUS}')"
+  exit 1
+fi
+# The prompt runs with the backup lock held (below), so a forgotten prompt in a
+# tmux/screen session would skip every scheduled backup for as long as it stays
+# open. Bound it.
+CONFIRM_TIMEOUT="${RESTORE_CONFIRM_TIMEOUT:-600}"
+if ! [[ "$CONFIRM_TIMEOUT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$CONFIRM_TIMEOUT" -gt 86400 ]; then
+  err "RESTORE_CONFIRM_TIMEOUT must be an integer >= 1 and <= 86400 seconds (got '${CONFIRM_TIMEOUT}')"
   exit 1
 fi
 
@@ -268,7 +278,12 @@ done
   || warn "RESTORE_KEEP_PREVIOUS=1: if this restore turns out wrong, a second attempt drops the only copy of the data from before the first one"
 for vol in "${PLAN_VOL[@]+"${PLAN_VOL[@]}"}"; do info "  volume   $vol"; done
 warn "This will OVERWRITE current data from: $SRC"
-printf "Type 'yes' to continue: "; read -r ans
+printf "Type 'yes' to continue (%ss): " "$CONFIRM_TIMEOUT"
+if ! read -r -t "$CONFIRM_TIMEOUT" ans; then
+  echo
+  err "no answer (input closed, or nothing typed within ${CONFIRM_TIMEOUT}s): aborted, nothing was touched"
+  exit 1
+fi
 [ "$ans" = "yes" ] || { info "aborted"; exit 0; }
 
 STAMP="$(date -u +%Y%m%d%H%M%S)"

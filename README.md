@@ -138,7 +138,10 @@ If a container is not running, a volume is missing, or a `pg_dump`/`tar`
 fails, `MANIFEST.txt` ends in `STATUS: INCOMPLETE`, the script exits **1**, and
 **old backups are not pruned**. Retention counts only complete backups. Without
 this, a stack left stopped would rotate every good backup away while cron
-reported success. If you deliberately run only part of the stack, use
+reported success. A folder with no `STATUS:` line (a backup killed mid-run, or
+one from before the marker existed) does not count as complete either, since
+`restore.sh` refuses it too; it is pruned only once `BACKUP_RETENTION` complete
+backups are newer than it. If you deliberately run only part of the stack, use
 `./backup.sh --allow-partial` to accept missing components (real dump/tar errors
 still fail).
 

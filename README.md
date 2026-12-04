@@ -117,7 +117,7 @@ donalabs/
 | Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates) |
 | Back up | `./backup.sh` · `--consistent` (brief downtime, crash-consistent) · `--allow-partial` (subset of the stack) |
 | Schedule backups (cron) | `./scripts/backup-cron.sh install` (03:00 daily) · `--schedule "0 2 * * *"` · `status` · `remove` |
-| Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) |
+| Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) · `RESTORE_CONFIRM_TIMEOUT=S` (seconds to wait for `yes`, default 600) |
 | Health check | `./scripts/health.sh` |
 | Reverse proxy (HTTPS) | `./scripts/proxy.sh up` · `down` · `validate` |
 | Create shared network | `./scripts/init-network.sh` (also done by `start.sh`) |
@@ -192,6 +192,18 @@ not running at all; `status` also warns if it sees no `cron`/`crond` process.
 asking for confirmation it checks, without touching anything, that
 `MANIFEST.txt` says `STATUS: COMPLETE` (otherwise it refuses unless you pass
 `--allow-incomplete`) and that every dump and tarball is readable.
+
+Only **one restore runs at a time**, and never alongside a backup of the same
+checkout: both take `backups/.backup.lock` (via `flock` from util-linux), so a
+restore that finds it held exits **3** without touching anything (a backup would
+dump half-restored databases, or its retention could delete the folder being
+restored from). The restore holds the lock from before it reads the backup until
+it exits, including while it waits for you to type `yes`, so a scheduled backup
+that fires meanwhile is skipped. That wait is bounded: with no answer within
+`RESTORE_CONFIRM_TIMEOUT` seconds (default **600**, 1–86400) the restore aborts
+with exit 1, untouched, so a forgotten prompt cannot block backups for days. The
+lock is released when the restore and the `docker` commands it started exit,
+even after `kill -9`. Without `flock` the restore warns and runs unlocked.
 
 It also compares the **encryption keys** in `.env` with the backup's
 `env.backup` (values are compared, never printed). n8n, Cal.com, Plausible

@@ -16,6 +16,8 @@
 #   RESTORE_KEEP_PREVIOUS  (env or .env, default 2, integer 1-9999) how many old
 #                          copies <db>__pre_restore_<timestamp> to keep per
 #                          database; older ones are dropped after a restore.
+#   RESTORE_CONFIRM_TIMEOUT (env, default 600, integer 1-86400) seconds to wait
+#                          for the 'yes'; no answer by then aborts, untouched.
 #
 # Restores Postgres logical dumps and named-volume tarballs. The databases must
 # be running. Every file is integrity-checked BEFORE anything is touched, and the
@@ -40,7 +42,9 @@
 #     extracted into a staging dir inside the volume, and only then does it
 #     replace the old contents. If extraction fails the old data is untouched.
 #
-# Exit status: 0 only if everything in the backup was restored, 1 otherwise.
+# Exit status: 0 only if everything in the backup was restored, 1 otherwise, 3
+# when a backup or another restore of this checkout is running (nothing is
+# touched; they share backups/.backup.lock, needs flock from util-linux).
 #
 # WARNING: this OVERWRITES current data. Take a fresh backup first if unsure.
 # =============================================================================
@@ -71,11 +75,48 @@ if ! [[ "$KEEP_PREVIOUS" =~ ^[0-9]{1,4}$ ]] || [ "$KEEP_PREVIOUS" -lt 1 ]; then
   err "RESTORE_KEEP_PREVIOUS must be an integer >= 1 and <= 9999 (got '${KEEP_PREVIOUS}')"
   exit 1
 fi
+# The prompt runs with the backup lock held (below), so a forgotten prompt in a
+# tmux/screen session would skip every scheduled backup for as long as it stays
+# open. Bound it.
+CONFIRM_TIMEOUT="${RESTORE_CONFIRM_TIMEOUT:-600}"
+if ! [[ "$CONFIRM_TIMEOUT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$CONFIRM_TIMEOUT" -gt 86400 ]; then
+  err "RESTORE_CONFIRM_TIMEOUT must be an integer >= 1 and <= 86400 seconds (got '${CONFIRM_TIMEOUT}')"
+  exit 1
+fi
 
 if [ -z "$SRC" ] || [ ! -d "$SRC" ]; then
   err "$USAGE"; exit 1
 fi
 SRC="$(cd "$SRC" && pwd)"   # absolute: a relative path would be a named volume to `docker -v`
+
+# --- 0. One backup or restore at a time ------------------------------------------
+# The same lock file as backup.sh: a restore must not run while a backup is
+# dumping the databases it is about to swap (the backup would capture half-old,
+# half-restored data) or pruning the very folder it is reading from, and two
+# restores at once would swap the same databases. Taken BEFORE the first read of
+# the backup, so retention cannot delete it between the checks and the restore,
+# and held until this process (and its children) exit, even after kill -9.
+# Created 0644 whatever the umask and opened read-only when not writable, so
+# root's cron job and a user's manual run share it. On fd 7: fds 8 and 9 are
+# taken over below for the exit trap's stdout/stderr, which would drop the lock.
+mkdir -p "${DONALABS_ROOT}/backups"
+LOCK_FILE="${DONALABS_ROOT}/backups/.backup.lock"
+if command -v flock >/dev/null 2>&1; then
+  [ -e "$LOCK_FILE" ] || ( umask 022; : >> "$LOCK_FILE" ) 2>/dev/null || true
+  lock_fd=0
+  if [ -w "$LOCK_FILE" ]; then exec 7>>"$LOCK_FILE"; lock_fd=1
+  elif [ -r "$LOCK_FILE" ]; then exec 7<"$LOCK_FILE"; lock_fd=1
+  fi
+  if [ "$lock_fd" -eq 0 ]; then
+    warn "cannot open backups/.backup.lock (owner/mode?): restoring without the one-at-a-time lock"
+  elif ! flock -n 7; then
+    err "a backup or another restore is running (lock: backups/.backup.lock). Nothing was touched."
+    err "wait for it to finish and re-run this restore"
+    exit 3
+  fi
+else
+  warn "flock not found (util-linux): cannot stop a backup or another restore from running at the same time"
+fi
 
 # --- 1. Is this backup complete? (read-only) ----------------------------------
 MANIFEST="${SRC}/MANIFEST.txt"
@@ -237,7 +278,12 @@ done
   || warn "RESTORE_KEEP_PREVIOUS=1: if this restore turns out wrong, a second attempt drops the only copy of the data from before the first one"
 for vol in "${PLAN_VOL[@]+"${PLAN_VOL[@]}"}"; do info "  volume   $vol"; done
 warn "This will OVERWRITE current data from: $SRC"
-printf "Type 'yes' to continue: "; read -r ans
+printf "Type 'yes' to continue (%ss): " "$CONFIRM_TIMEOUT"
+if ! read -r -t "$CONFIRM_TIMEOUT" ans; then
+  echo
+  err "no answer (input closed, or nothing typed within ${CONFIRM_TIMEOUT}s): aborted, nothing was touched"
+  exit 1
+fi
 [ "$ans" = "yes" ] || { info "aborted"; exit 0; }
 
 STAMP="$(date -u +%Y%m%d%H%M%S)"

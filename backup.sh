@@ -157,15 +157,18 @@ fi
 echo "STATUS: COMPLETE" >> "$MANIFEST"
 
 # --- 5. Retention (only after a complete backup) ------------------------------
-# Keep the newest RETENTION backups that are NOT marked incomplete (backups from
-# before this marker existed count as good). Incomplete backups newer than the
-# oldest kept one stay for inspection; older ones are pruned.
+# Keep the newest RETENTION backups that backup_is_complete (scripts/lib.sh)
+# accepts: the same rule restore.sh uses, so a backup counted as good here is
+# one restore.sh will restore. A folder with no MANIFEST.txt, no STATUS line (a
+# backup killed mid-run, or one from before the marker existed) or a STATUS other
+# than COMPLETE is not good. Such folders newer than the oldest kept good one
+# stay for inspection; older ones are pruned.
 kept=0
 while IFS= read -r d; do
   [ -n "$d" ] || continue
   d="$(cd "$d" && pwd)"
   if [ "$d" = "$DEST" ]; then kept=$((kept+1)); continue; fi  # never prune this run
-  if ! grep -qx 'STATUS: INCOMPLETE' "$d/MANIFEST.txt" 2>/dev/null && [ "$kept" -lt "$RETENTION" ]; then
+  if backup_is_complete "$d" && [ "$kept" -lt "$RETENTION" ]; then
     kept=$((kept+1)); continue
   fi
   [ "$kept" -ge "$RETENTION" ] || continue  # incomplete but still within the window

@@ -125,6 +125,30 @@ ensure_network() {
 # --- compose wrapper (always runs from repo root, uses root .env) -------------
 dc() { ( cd "$DONALABS_ROOT" && docker compose "$@" ); }
 
+# --- backup completeness -----------------------------------------------------
+# The single rule for "is this backup complete?", shared by backup.sh (which
+# backups retention counts as good) and scripts/restore.sh (which backups it
+# restores without --allow-incomplete), so the two can never disagree.
+#
+# backup_status DIR: prints the value of the LAST "STATUS: " line of
+# DIR/MANIFEST.txt (COMPLETE, INCOMPLETE, ...), or nothing when there is no
+# readable MANIFEST.txt or it has no STATUS line. A trailing CR is ignored.
+backup_status() {
+  local m="$1/MANIFEST.txt" line st=""
+  { [ -f "$m" ] && [ -r "$m" ]; } || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in "STATUS: "*) st="${line#STATUS: }" ;; esac
+  done < "$m"
+  printf '%s' "$st"
+}
+
+# backup_is_complete DIR: true only if DIR's last STATUS line is exactly
+# "STATUS: COMPLETE". No MANIFEST.txt, no STATUS line (a backup killed mid-run,
+# or one from before the marker existed) or any other value is INCOMPLETE.
+# It does not check the files the manifest lists; restore.sh does that too.
+backup_is_complete() { [ "$(backup_status "$1")" = "COMPLETE" ]; }
+
 # --- service metadata --------------------------------------------------------
 # Postgres databases as "container:user_var:db_var".
 # shellcheck disable=SC2034  # consumed by backup.sh / restore.sh which source this file

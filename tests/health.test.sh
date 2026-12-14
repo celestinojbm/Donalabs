@@ -119,21 +119,30 @@ case "${1:-}" in
   # `docker exec donalabs-open-webui sh -c SCRIPT`: runs SCRIPT here (real sh,
   # real curl) with only the container env Open WebUI gets from compose, taken
   # from FAKE_OLLAMA / FAKE_OPENAI / FAKE_OPENAI_KEY. FAKE_EXEC_FAIL: the
-  # container is not running.
+  # container is not running. Inside, `curl` is a shim that logs its argv (what
+  # the host's `ps` shows) to ../curl.argv; FAKE_NOCURL: no curl at all.
   exec)
     [ -z "${FAKE_EXEC_FAIL:-}" ] || { echo "Error response from daemon: container is not running" >&2; exit 1; }
     [ "${2:-}" = donalabs-open-webui ] && [ "${3:-}" = sh ] && [ "${4:-}" = -c ] \
       || { echo "docker stub: unexpected exec: $*" >&2; exit 99; }
-    exec env -i PATH="$PATH" OLLAMA_BASE_URL="${FAKE_OLLAMA:-}" \
-      OPENAI_API_BASE_URL="${FAKE_OPENAI:-}" OPENAI_API_KEY="${FAKE_OPENAI_KEY:-}" sh -c "$5" ;;
+    cbin="$(cd "$(dirname "$0")/.." && pwd)/cbin"
+    cpath="$cbin:$PATH"
+    [ -z "${FAKE_NOCURL:-}" ] || cpath="$cbin/empty"
+    exec env -i PATH="$cpath" OLLAMA_BASE_URL="${FAKE_OLLAMA:-}" \
+      OPENAI_API_BASE_URL="${FAKE_OPENAI:-}" OPENAI_API_KEY="${FAKE_OPENAI_KEY:-}" \
+      "$(command -v sh)" -c "$5" ;;
   *) echo "docker stub: unsupported: $*" >&2; exit 1 ;;
 esac
 SH
-  chmod +x "$SB/bin/docker" "$SB/scripts/health.sh"
+  mkdir -p "$SB/cbin/empty"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/curl.argv"\nexec %s "$@"\n' \
+    "$SB" "$(command -v curl)" > "$SB/cbin/curl"
+  chmod +x "$SB/bin/docker" "$SB/cbin/curl" "$SB/scripts/health.sh"
+  : > "$SB/curl.argv"
   : > "$WORK/status"
   : > "$WORK/status.log"
   export FAKE_PS="" FAKE_PS_FAIL=""
-  export FAKE_EXEC_FAIL="" FAKE_OLLAMA="" FAKE_OPENAI="" FAKE_OPENAI_KEY=""
+  export FAKE_EXEC_FAIL="" FAKE_NOCURL="" FAKE_OLLAMA="" FAKE_OPENAI="" FAKE_OPENAI_KEY=""
 }
 
 run_health() {
@@ -290,6 +299,8 @@ check "openai good key: exit 0" [ "$RC" -eq 0 ]
 check "openai good key: answered 200" grep -q "openai: http://127.0.0.1:$PORT/v1 answered 200" <<< "$OUT"
 check "openai: probed /v1/models with the container's key" grep -q $'^/v1/models\tBearer sk-test-GOODKEY$' "$WORK/status.log"
 check "openai: the key is never printed" not grep -q 'GOODKEY' <<< "$OUT"
+check "openai: curl really ran in the container" grep -q '/v1/models' "$SB/curl.argv"
+check "openai: the key is in no argv (host ps shows container processes)" not grep -q 'GOODKEY' "$SB/curl.argv"
 
 new_sandbox
 echo "auth /v1/models sk-test-GOODKEY" > "$WORK/status"
@@ -319,6 +330,18 @@ export FAKE_EXEC_FAIL=1
 echo "/alive 503" > "$WORK/status"
 run_health
 check "exec fails, an endpoint down: still exit 1" [ "$RC" -eq 1 ]
+
+# No curl in the container: said so, never "unreachable" (nor a URL lost).
+new_sandbox
+export FAKE_NOCURL=1 FAKE_OLLAMA="http://127.0.0.1:$PORT"
+run_health
+check "no curl: exit 0" [ "$RC" -eq 0 ]
+check "no curl: says the provider was not checked" grep -q 'not checked: curl is not available in donalabs-open-webui' <<< "$OUT"
+check "no curl: no unreachable claim" not grep -q 'unreachable' <<< "$OUT"
+new_sandbox
+export FAKE_NOCURL=1
+run_health
+check "no curl, no provider: still 'none set'" grep -q 'none set' <<< "$OUT"
 
 # The verdict stays the last line: the provider section comes before it.
 new_sandbox

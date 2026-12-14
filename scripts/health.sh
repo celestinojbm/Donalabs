@@ -68,16 +68,20 @@ done <<< "$targets"
 # cannot reach (typically an Ollama on the host listening only on 127.0.0.1),
 # every chat fails. Probe the providers the container was started with, FROM
 # INSIDE the container (that is the network Open WebUI uses), with the
-# container's own env: the API key never leaves it or shows in `ps`.
+# container's own env: the API key never leaves it. Nor is it in any argv (the
+# container's processes show in the host's `ps`): the builtin printf pipes the
+# header to `curl -H @-`, which reads it from stdin.
 # Advisory only: the exit status above still means "services up", so cron does
 # not flag a stack that is up because a model backend is down or unset. A
 # provider added in Admin Panel → Settings → Connections is not checked.
+# probe always prints a code: an empty one would shift the fields that follow.
 # shellcheck disable=SC2016  # $VARS expand inside the container, not here
 OWUI_PROBE='
-probe() { curl -s -o /dev/null -m 5 -w "%{http_code}" "$@" 2>/dev/null || true; }
+probe() { c="$(curl -s -o /dev/null -m 5 -w "%{http_code}" "$@" 2>/dev/null)" || true; printf "%s" "${c:-000}"; }
 o="${OLLAMA_BASE_URL%/}"; a="${OPENAI_API_BASE_URL%/}"
+[ -z "$o$a" ] || command -v curl >/dev/null 2>&1 || { echo nocurl; exit 0; }
 [ -z "$o" ] || printf "ollama %s %s\n" "$(probe "$o/api/tags")" "$o"
-[ -z "$a" ] || printf "openai %s %s\n" "$(probe -H "Authorization: Bearer ${OPENAI_API_KEY:-}" "$a/models")" "$a"
+[ -z "$a" ] || printf "openai %s %s\n" "$(printf "Authorization: Bearer %s\n" "${OPENAI_API_KEY:-}" | probe -H @- "$a/models")" "$a"
 :'
 OWUI_CONTAINER="donalabs-open-webui"
 
@@ -85,6 +89,8 @@ echo
 echo "== Open WebUI model provider =="
 if ! prov="$(docker exec "$OWUI_CONTAINER" sh -c "$OWUI_PROBE" 2>/dev/null)"; then
   warn "not checked: cannot run a command in ${OWUI_CONTAINER} (not running?)"
+elif [ "$prov" = nocurl ]; then
+  warn "not checked: curl is not available in ${OWUI_CONTAINER}"
 elif [ -z "$prov" ]; then
   warn "none set: OPENWEBUI_OLLAMA_BASE_URL and OPENWEBUI_OPENAI_API_BASE_URL are empty in the container."
   warn "  Chats have no model unless one was added in Admin Panel → Settings → Connections."

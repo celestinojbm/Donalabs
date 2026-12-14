@@ -68,6 +68,8 @@ Configure **at least one** provider (`OPENWEBUI_OLLAMA_BASE_URL` or `OPENWEBUI_O
 
 You can also add or edit these backends at runtime from **Admin Panel → Settings → Connections** without restarting.
 
+To check the backend from where Open WebUI actually reaches it, run `./scripts/health.sh`: its *Open WebUI model provider* section runs `curl` inside the container against `OLLAMA_BASE_URL/api/tags` and `OPENAI_API_BASE_URL/models` (with the container's own key, never printed) and says whether each answered, was refused (401/403: wrong key) or is unreachable. It only warns: the exit status still reflects the services alone. A backend added from the admin page instead of `.env` is not checked. If an Ollama on the host is unreachable, it is usually listening only on `127.0.0.1`; make it listen on the Docker bridge instead (`docker0`, by default `172.17.0.1`: `OLLAMA_HOST=172.17.0.1:11434`; local tools then use that address too). `0.0.0.0` works too, but exposes Ollama, which has no authentication, to your network unless a firewall blocks it.
+
 ## 5. Access & first-run
 
 - Local URL: **http://localhost:3001** (i.e. `http://<BIND_ADDR>:<OPENWEBUI_HOST_PORT>`).

@@ -9,6 +9,10 @@
 #   1  anything else: an endpoint down or erroring, a container reported
 #      `unhealthy` or stuck `restarting`, no .env, or nothing was probed at all
 #      (a check that checked nothing never reports success)
+#
+# It also checks, from inside the Open WebUI container, that the model provider
+# it was configured with answers. That check only warns: it never changes the
+# exit status (a stack whose model backend is down or unset is still up).
 # =============================================================================
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -58,6 +62,54 @@ while IFS='|' read -r label url; do
     *)     printf "${C_RED}%-14s %-8s %s${C_RESET}\n" "$label" "$code" "$url"; rc=1 ;;
   esac
 done <<< "$targets"
+
+# --- Open WebUI model provider (advisory) -------------------------------------
+# Open WebUI can be healthy and still useless: with no model provider, or one it
+# cannot reach (typically an Ollama on the host listening only on 127.0.0.1),
+# every chat fails. Probe the providers the container was started with, FROM
+# INSIDE the container (that is the network Open WebUI uses), with the
+# container's own env: the API key never leaves it or shows in `ps`.
+# Advisory only: the exit status above still means "services up", so cron does
+# not flag a stack that is up because a model backend is down or unset. A
+# provider added in Admin Panel → Settings → Connections is not checked.
+# shellcheck disable=SC2016  # $VARS expand inside the container, not here
+OWUI_PROBE='
+probe() { curl -s -o /dev/null -m 5 -w "%{http_code}" "$@" 2>/dev/null || true; }
+o="${OLLAMA_BASE_URL%/}"; a="${OPENAI_API_BASE_URL%/}"
+[ -z "$o" ] || printf "ollama %s %s\n" "$(probe "$o/api/tags")" "$o"
+[ -z "$a" ] || printf "openai %s %s\n" "$(probe -H "Authorization: Bearer ${OPENAI_API_KEY:-}" "$a/models")" "$a"
+:'
+OWUI_CONTAINER="donalabs-open-webui"
+
+echo
+echo "== Open WebUI model provider =="
+if ! prov="$(docker exec "$OWUI_CONTAINER" sh -c "$OWUI_PROBE" 2>/dev/null)"; then
+  warn "not checked: cannot run a command in ${OWUI_CONTAINER} (not running?)"
+elif [ -z "$prov" ]; then
+  warn "none set: OPENWEBUI_OLLAMA_BASE_URL and OPENWEBUI_OPENAI_API_BASE_URL are empty in the container."
+  warn "  Chats have no model unless one was added in Admin Panel → Settings → Connections."
+  warn "  Set one in .env, then: docker compose -f services/open-webui/docker-compose.yml up -d"
+else
+  while read -r kind code url; do
+    [ -n "$kind" ] || continue
+    url="$(sed -E 's#://[^/@]*@#://#' <<< "$url")"   # never print user:pass@
+    [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
+    case "$kind:$code" in
+      *:2??) ok "${kind}: ${url} answered ${code}" ;;
+      openai:401|openai:403)
+        warn "${kind}: ${url} answered ${code}: the key was refused (check OPENWEBUI_OPENAI_API_KEY)" ;;
+      *:000)
+        warn "${kind}: ${url} unreachable from the container"
+        if [ "$kind" = ollama ] && [[ "$url" == *host.docker.internal* ]]; then
+          warn "  Ollama on the host listens only on 127.0.0.1 by default, which containers cannot reach."
+          warn "  Make it listen on the Docker bridge instead (docker0, by default 172.17.0.1):"
+          warn "  OLLAMA_HOST=172.17.0.1:11434. Local tools then use that address too."
+          warn "  (0.0.0.0 also works but exposes Ollama, which has no auth, to your network)."
+        fi ;;
+      *)     warn "${kind}: ${url} answered ${code}" ;;
+    esac
+  done <<< "$prov"
+fi
 
 echo
 if [ "$probed" -eq 0 ]; then

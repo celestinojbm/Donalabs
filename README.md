@@ -329,6 +329,8 @@ Highlights (full checklist in [`docs/security.md`](docs/security.md)):
 2. Create your account in each service and lock down signups.
 3. Save every service's admin credentials into **Vaultwarden**.
 4. Point a model provider at **Open WebUI** (Ollama or an OpenAI-compatible API).
+   `./scripts/health.sh` then checks, from inside the container, that it answers
+   (a warning only: it never changes the exit status).
 5. For public access, set real domains + `CADDY_ACME_EMAIL` in `.env` and run
    `./scripts/proxy.sh up`.
 6. Schedule `./backup.sh` via cron.

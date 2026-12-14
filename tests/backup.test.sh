@@ -142,6 +142,56 @@ check "recent incomplete backup 1 kept for inspection" [ -d "$SB/backups/2020020
 check "recent incomplete backup 2 kept for inspection" [ -d "$SB/backups/20200202-000000" ]
 rm -rf "$SB"
 
+# --- 6b. a folder with no STATUS line is not a good backup --------------------
+# A backup killed mid-run (kill -9, power cut) leaves MANIFEST.txt without a
+# STATUS line, or no MANIFEST.txt at all. restore.sh refuses it, so retention
+# must not count it: two of them used to rotate every complete backup away.
+# killed_backup <name> <days ago> [no-manifest]
+killed_backup() {
+  local d="$SB/backups/$1"
+  mkdir -p "$d"
+  if [ "${3:-}" != "no-manifest" ]; then printf 'DonaLabs backup %s (UTC)\npg   x\n' "$1" > "$d/MANIFEST.txt"; fi
+  touch -d "$2 days ago" "$d"
+}
+
+new_sandbox
+old_backups 3                                   # 3 complete, 11-13 days old
+killed_backup 20200201-000000 1
+killed_backup 20200202-000000 2 no-manifest
+export BACKUP_RETENTION=3
+run_backup
+check "killed: complete run exits 0" [ "$RC" -eq 0 ]
+check "killed: newest complete backup kept" [ -d "$SB/backups/20200101-000000" ]
+check "killed: 2nd complete backup kept" [ -d "$SB/backups/20200102-000000" ]
+check "killed: 3rd complete backup pruned (new + 2 = 3 complete)" [ ! -d "$SB/backups/20200103-000000" ]
+check "killed: recent folder without STATUS kept for inspection" [ -d "$SB/backups/20200201-000000" ]
+check "killed: recent folder without MANIFEST kept for inspection" [ -d "$SB/backups/20200202-000000" ]
+rm -rf "$SB"
+
+# Older than every complete backup: kept until RETENTION complete backups are
+# newer, then pruned (so a pre-marker backup survives until enough complete
+# ones replace it).
+new_sandbox
+old_backups 1                                   # 1 complete, 11 days old
+killed_backup 20200011-000000 30                # no STATUS, older than all (by mtime)
+killed_backup 20200012-000000 31 no-manifest
+export BACKUP_RETENTION=3
+run_backup                                      # new + 1 = 2 complete < 3
+check "old: 1st run exits 0" [ "$RC" -eq 0 ]
+check "old no-STATUS folder kept while complete backups < retention" [ -d "$SB/backups/20200011-000000" ]
+check "old folder without MANIFEST kept while complete backups < retention" [ -d "$SB/backups/20200012-000000" ]
+# Give the first run's folder its own past name/mtime so the 2nd run (possibly in
+# the same second) creates a separate folder.
+mv "$(new_dir)" "$SB/backups/20200301-000000"; touch -d "1 day ago" "$SB/backups/20200301-000000"
+run_backup                                      # new + 2 = 3 complete: window full
+check "old: 2nd run exits 0" [ "$RC" -eq 0 ]
+check "old no-STATUS folder pruned once 3 newer complete backups exist" [ ! -d "$SB/backups/20200011-000000" ]
+check "old folder without MANIFEST pruned once 3 newer complete backups exist" [ ! -d "$SB/backups/20200012-000000" ]
+check "old: first run's backup kept" [ -d "$SB/backups/20200301-000000" ]
+check "old: older complete backup kept" [ -d "$SB/backups/20200101-000000" ]
+check "old: 3 complete backups remain" [ "$(count_dirs)" -eq 3 ]
+rm -rf "$SB"
+
 # --- 7. invalid BACKUP_RETENTION refuses to run -------------------------------
 for bad in 0 -1 abc ""; do
   new_sandbox

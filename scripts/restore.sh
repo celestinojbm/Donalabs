@@ -80,9 +80,11 @@ SRC="$(cd "$SRC" && pwd)"   # absolute: a relative path would be a named volume 
 # --- 1. Is this backup complete? (read-only) ----------------------------------
 MANIFEST="${SRC}/MANIFEST.txt"
 problems=()
+# Complete or not is decided by backup_is_complete (scripts/lib.sh), the same
+# rule backup.sh's retention uses.
 if [ ! -f "$MANIFEST" ]; then
   problems+=("no MANIFEST.txt")
-elif grep -qx 'STATUS: COMPLETE' "$MANIFEST"; then
+elif backup_is_complete "$SRC"; then
   # Every file the manifest says was captured must still be there.
   while IFS= read -r f; do
     [ -f "${SRC}/${f}" ] || problems+=("MANIFEST lists ${f} but it is missing")
@@ -91,11 +93,14 @@ elif grep -qx 'STATUS: COMPLETE' "$MANIFEST"; then
   if grep -q '^env .*-> env\.backup' "$MANIFEST" && [ ! -f "${SRC}/env.backup" ]; then
     problems+=("MANIFEST lists env.backup but it is missing (the encryption keys of this backup)")
   fi
-elif grep -qx 'STATUS: INCOMPLETE' "$MANIFEST"; then
-  problems+=("MANIFEST.txt says STATUS: INCOMPLETE")
-  while IFS= read -r l; do problems+=("  $l"); done < <(grep -E '^(FAIL|SKIP) ' "$MANIFEST" || true)
 else
-  problems+=("MANIFEST.txt has no STATUS line (interrupted backup, or one from before the marker)")
+  status="$(backup_status "$SRC")"
+  if [ -n "$status" ]; then
+    problems+=("MANIFEST.txt says STATUS: ${status}")
+    while IFS= read -r l; do problems+=("  $l"); done < <(grep -E '^(FAIL|SKIP) ' "$MANIFEST" || true)
+  else
+    problems+=("MANIFEST.txt has no STATUS line (interrupted backup, or one from before the marker)")
+  fi
 fi
 if [ "${#problems[@]}" -gt 0 ]; then
   for p in "${problems[@]}"; do warn "$p"; done

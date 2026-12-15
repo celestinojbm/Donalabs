@@ -21,6 +21,9 @@ data/
 # ---- Caddy runtime ----
 proxy/caddy/data/
 proxy/caddy/config/
+# Caddy's data dir (local CA private keys, certificates) when Caddy runs on the
+# host with XDG_DATA_HOME or HOME at the repo root, e.g. to test the Caddyfile.
+/caddy/
 
 # ---- yt-dlp downloads ----
 services/ytdlp/downloads/*

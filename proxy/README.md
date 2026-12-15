@@ -22,9 +22,10 @@ right service's **internal** port:
 ## Usage
 
 ```bash
-./scripts/proxy.sh up         # start Caddy (ports 80/443)
+./scripts/proxy.sh check      # check the CADDY_* settings in .env (no Docker needed)
+./scripts/proxy.sh up         # check, then start Caddy (ports 80/443); --force skips the check
 ./scripts/proxy.sh down       # stop and remove Caddy
-./scripts/proxy.sh validate   # check the Caddyfile
+./scripts/proxy.sh validate   # check the Caddyfile with the .env domains and email
 ./scripts/proxy.sh logs       # follow logs
 ```
 
@@ -41,11 +42,31 @@ internal CA, so you'll get a browser trust warning unless you install Caddy's ro
 ## Production
 
 1. Point DNS `A`/`AAAA` records for each hostname at this host.
-2. In `.env`, set the `CADDY_*_DOMAIN` values to your real domains and set
-   `CADDY_ACME_EMAIL` (then uncomment the global `email` block in
-   `caddy/Caddyfile` for expiry notifications).
-3. Open ports **80** and **443** on the host/firewall.
-4. `./scripts/proxy.sh up` — Caddy obtains and renews Let's Encrypt certificates
+2. In `.env`, set the `CADDY_*_DOMAIN` values to your real domains. Optionally
+   set `CADDY_ACME_EMAIL` (the ACME account contact; Let's Encrypt no longer
+   sends expiry emails, so it is not a renewal reminder). The compose file turns
+   it into the Caddyfile's global `email` line; nothing to uncomment.
+3. Point each public service's URL at its domain, or links, logins and webhooks
+   keep pointing at `localhost`:
+
+   | Domain | Setting | Value |
+   |---|---|---|
+   | `CADDY_VAULTWARDEN_DOMAIN` | `VW_DOMAIN` | `https://<domain>` |
+   | `CADDY_CALCOM_DOMAIN` | `CALCOM_WEBAPP_URL` | `https://<domain>` (plus the image rebuild below) |
+   | `CADDY_PLAUSIBLE_DOMAIN` | `PLAUSIBLE_BASE_URL` | `https://<domain>` |
+   | `CADDY_PENPOT_DOMAIN` | `PENPOT_PUBLIC_URI` | `https://<domain>` |
+   | `CADDY_N8N_DOMAIN` | `N8N_WEBHOOK_URL` · `N8N_HOSTNAME` | `https://<domain>/` · `<domain>` |
+
+4. `./scripts/proxy.sh check` — refuses (exit 1) a domain that is not a bare
+   hostname (scheme, port, path, spaces, wildcard), one domain for two
+   services, a malformed or reserved (`example.com`, `localhost`) email, and any
+   URL in the table that does not match its public domain. It warns about an
+   empty email, Cal.com's rebuild, and a `BIND_ADDR` other than `127.0.0.1`
+   (services would also be reachable over plain HTTP, around Caddy). Domains
+   under `.localhost` and IP addresses are local and skip the URL check.
+5. Open ports **80** and **443** on the host/firewall.
+6. `./scripts/proxy.sh up` — runs the same check and starts nothing if it fails
+   (`up --force` starts anyway). Caddy obtains and renews certificates
    automatically.
 
 ### Cal.com note

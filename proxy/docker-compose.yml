@@ -6,7 +6,8 @@
 #
 # Prereqs: the core services are running and the donalabs_edge network exists.
 # For real HTTPS, point your DNS A/AAAA records at this host, set the CADDY_*
-# domains and CADDY_ACME_EMAIL in .env, and open ports 80/443.
+# domains and CADDY_ACME_EMAIL in .env, check them with ./scripts/proxy.sh check,
+# and open ports 80/443.
 # =============================================================================
 name: donalabs-proxy
 
@@ -21,6 +22,8 @@ services:
       - "443:443/udp"
     environment:
       CADDY_ACME_EMAIL: ${CADDY_ACME_EMAIL:-}
+      # `email <address>` for the Caddyfile's global block; empty when unset.
+      CADDY_ACME_EMAIL_DIRECTIVE: ${CADDY_ACME_EMAIL:+email ${CADDY_ACME_EMAIL}}
       CADDY_VAULTWARDEN_DOMAIN: ${CADDY_VAULTWARDEN_DOMAIN:-vault.localhost}
       CADDY_CALCOM_DOMAIN: ${CADDY_CALCOM_DOMAIN:-cal.localhost}
       CADDY_PLAUSIBLE_DOMAIN: ${CADDY_PLAUSIBLE_DOMAIN:-analytics.localhost}

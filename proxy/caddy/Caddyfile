@@ -8,13 +8,14 @@
 #
 # Domains come from the root .env (CADDY_* variables).
 #
-# For production Let's Encrypt, add your email by uncommenting the global block
-# below and setting CADDY_ACME_EMAIL in .env (recommended for expiry notices):
-#
-#   {
-#       email your-email@example.com
-#   }
+# Global options. CADDY_ACME_EMAIL in .env becomes `email <address>` here (the
+# compose file turns it into CADDY_ACME_EMAIL_DIRECTIVE, empty when unset): an
+# `email {$CADDY_ACME_EMAIL}` line would stop Caddy from starting whenever the
+# address is empty. Check .env first with ./scripts/proxy.sh check.
 # =============================================================================
+{
+	{$CADDY_ACME_EMAIL_DIRECTIVE}
+}
 
 # --- Vaultwarden (passwords) -------------------------------------------------
 {$CADDY_VAULTWARDEN_DOMAIN} {

@@ -35,8 +35,14 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   join `donalabs_edge`, so no other project (or attacker on the edge) can reach
   them directly.
 - **Expose through Caddy, not by widening binds.** For public access, set real
-  domains and `CADDY_ACME_EMAIL`, run `./scripts/proxy.sh up`, and open only
-  80/443 on the host. Caddy terminates TLS and forwards to the internal ports.
+  domains and `CADDY_BIND_ADDR=0.0.0.0` (Caddy itself listens on `127.0.0.1` by
+  default), run `./scripts/proxy.sh check` (it refuses malformed or duplicate
+  domains, public URLs still pointing at `localhost`, and a Caddy bind that does
+  not match the domains, such as `0.0.0.0` with only `*.localhost` names, which
+  would publish them to anyone sending that Host; it warns if `BIND_ADDR` would
+  also expose the services over plain HTTP), then
+  `./scripts/proxy.sh up`, and open only 80/443 on the host. Caddy terminates
+  TLS and forwards to the internal ports.
 - **HTTPS is required for real Vaultwarden use** (its web vault needs a secure
   context). `http://localhost` counts as secure for local use; a public plain-HTTP
   deployment will not work — always front it with Caddy.

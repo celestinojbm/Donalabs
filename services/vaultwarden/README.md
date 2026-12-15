@@ -133,7 +133,7 @@ curl -fsS http://vaultwarden:80/alive && echo "vault up"
 
 ## 8. Security considerations
 
-- **HTTPS for anything real.** The web-crypto vault only works over a secure context. `http://localhost:8200` is fine locally because `localhost` is treated as secure, but any non-localhost deployment must be served over HTTPS — put it behind the Caddy reverse proxy (`./start.sh proxy`, `CADDY_VAULTWARDEN_DOMAIN`).
+- **HTTPS for anything real.** The web-crypto vault only works over a secure context. `http://localhost:8200` is fine locally because `localhost` is treated as secure, but any non-localhost deployment must be served over HTTPS — put it behind the Caddy reverse proxy (`./scripts/proxy.sh up`, `CADDY_VAULTWARDEN_DOMAIN`).
 - **Close signups after setup.** Set `VW_SIGNUPS_ALLOWED=false` once your account exists, or anyone reaching the URL can register.
 - **Persist `/data/rsa_key.pem`.** These are the JWT signing keys. If the volume is lost or the key regenerates, **every session/token is invalidated** and all clients must log in again. Keep the `donalabs_vaultwarden_data` volume backed up.
 - **Protect and harden `VW_ADMIN_TOKEN`.** It unlocks the full `/admin` panel. Prefer an Argon2 hash over a plaintext token — generate one with:

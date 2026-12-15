@@ -6,8 +6,12 @@
 #
 # Prereqs: the core services are running and the donalabs_edge network exists.
 # For real HTTPS, point your DNS A/AAAA records at this host, set the CADDY_*
-# domains and CADDY_ACME_EMAIL in .env, check them with ./scripts/proxy.sh check,
-# and open ports 80/443.
+# domains, CADDY_BIND_ADDR=0.0.0.0 and (optionally) CADDY_ACME_EMAIL in .env,
+# check them with ./scripts/proxy.sh check, and open ports 80/443.
+#
+# Caddy listens on CADDY_BIND_ADDR, 127.0.0.1 by default: *.localhost names
+# resolve to this host only, but any client that reaches ports 80/443 can ask
+# for them by name (Host/SNI), so a network-facing bind would publish them.
 # =============================================================================
 name: donalabs-proxy
 
@@ -17,9 +21,9 @@ services:
     container_name: donalabs-caddy
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      - "${CADDY_BIND_ADDR:-127.0.0.1}:80:80"
+      - "${CADDY_BIND_ADDR:-127.0.0.1}:443:443"
+      - "${CADDY_BIND_ADDR:-127.0.0.1}:443:443/udp"
     environment:
       CADDY_ACME_EMAIL: ${CADDY_ACME_EMAIL:-}
       # `email <address>` for the Caddyfile's global block; empty when unset.

@@ -4,16 +4,21 @@
 #     refuses what would leave a public deployment broken (not a bare hostname,
 #     a domain shared by two services, a bad or reserved email, public-URL
 #     settings that do not point at https://<domain>); local domains
-#     (*.localhost, IPs) never need matching URLs;
+#     (*.localhost, 127.x) never need matching URLs, a LAN or public IP does;
+#   * CADDY_BIND_ADDR matches the domains: loopback with a public domain and a
+#     network-facing bind with only local domains (which would publish them)
+#     are refused, a mix warns; the compose file binds Caddy to it, 127.0.0.1
+#     by default;
 #   * settings are read like Compose: shell environment, then .env, then default;
 #   * `up` runs the check first and never reaches Docker when it fails, unless
-#     --force; `validate` passes Caddy the same domains and email as `up`;
+#     --force; `validate` passes Caddy the same domains and email as `up`, by
+#     name only (`-e NAME`), so no value shows up in the process list;
 #   * the compose file turns CADDY_ACME_EMAIL into the Caddyfile's `email`
 #     directive, empty when unset (checked with the real `docker compose config`
 #     when it is available, required in CI).
 #
 # Docker is a stub local to this test that records each call's argv (one
-# argument per line).
+# argument per line) and, next to it, the CADDY_* variables of its environment.
 #
 #   bash tests/proxy.test.sh
 set -euo pipefail
@@ -29,8 +34,10 @@ fail() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; [ -z "${2:-}" ] || printf
 check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name" "command: $*"; fi; }
 not() { ! "$@"; }
 has() { grep -qF -- "$1" <<<"$OUT"; }
-called() { grep -rqxF -- "$1" "$SB/calls" 2>/dev/null; }
-n_calls() { find "$SB/calls" -type f | wc -l | tr -d ' '; }
+called() { grep -qxF -- "$1" "$SB"/calls/[0-9]* 2>/dev/null; }
+argv_has() { grep -qF -- "$1" "$SB"/calls/[0-9]* 2>/dev/null; }
+called_env() { grep -qxF -- "$1" "$SB"/calls/env.* 2>/dev/null; }
+n_calls() { find "$SB/calls" -type f -name '[0-9]*' | wc -l | tr -d ' '; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -49,8 +56,9 @@ new_sandbox() {
   cat > "$SB/bin/docker" <<'SH'
 #!/usr/bin/env bash
 dir="${FAKE_CALLS:?}"
-n=$(( $(find "$dir" -type f | wc -l) + 1 ))
+n=$(( $(find "$dir" -type f -name '[0-9]*' | wc -l) + 1 ))
 printf '%s\n' "$@" > "$dir/$n"
+env | grep '^CADDY_' | sort > "$dir/env.$n" || true
 exit 0
 SH
   chmod +x "$SB/bin/docker"
@@ -69,6 +77,7 @@ public_env() {
   env_set CADDY_N8N_DOMAIN "n8n.$d"
   env_set CADDY_OPENWEBUI_DOMAIN "ai.$d"
   env_set CADDY_ACME_EMAIL "ops@$d"
+  env_set CADDY_BIND_ADDR 0.0.0.0
   env_set VW_DOMAIN "https://vault.$d"
   env_set CALCOM_WEBAPP_URL "https://cal.$d"
   env_set PLAUSIBLE_BASE_URL "https://analytics.$d"
@@ -86,6 +95,7 @@ px() {
       -u CADDY_PENPOT_DOMAIN -u CADDY_N8N_DOMAIN -u CADDY_OPENWEBUI_DOMAIN -u CADDY_ACME_EMAIL \
       -u CADDY_IMAGE_TAG -u VW_DOMAIN -u CALCOM_WEBAPP_URL -u PLAUSIBLE_BASE_URL \
       -u PENPOT_PUBLIC_URI -u N8N_WEBHOOK_URL -u N8N_HOSTNAME -u BIND_ADDR -u EDGE_NETWORK \
+      -u CADDY_BIND_ADDR -u CADDY_ACME_EMAIL_DIRECTIVE \
       PATH="$SB/bin:$PATH" FAKE_CALLS="$SB/calls" "${PX_ENV[@]+"${PX_ENV[@]}"}" \
       "$SB/scripts/proxy.sh" "$@" 2>&1)"
   RC=$?
@@ -98,6 +108,7 @@ new_sandbox
 px check
 check "shipped defaults (*.localhost) pass the check" [ "$RC" -eq 0 ]
 check "defaults are reported as local" has "local *.localhost domains"
+check "  with Caddy on 127.0.0.1 only" has "Caddy on 127.0.0.1 only"
 check "check never calls docker" [ "$(n_calls)" -eq 0 ]
 
 new_sandbox; cp "$REPO/.env.example" "$SB/.env"
@@ -139,9 +150,20 @@ new_sandbox; env_set CADDY_VAULTWARDEN_DOMAIN ""
 px check
 check "an empty domain falls back to the compose default" [ "$RC" -eq 0 ]
 
-new_sandbox; env_set CADDY_VAULTWARDEN_DOMAIN "192.168.1.20"; env_set VW_DOMAIN "http://localhost:8200"
+new_sandbox; env_set CADDY_VAULTWARDEN_DOMAIN "127.0.0.2"; env_set VW_DOMAIN "http://localhost:8200"
 px check
-check "an IP address is local (no URL check)" [ "$RC" -eq 0 ]
+check "a 127.x address is local (no URL check)" [ "$RC" -eq 0 ]
+
+# A LAN or public IP is reached from other machines: it is not local.
+new_sandbox; env_set CADDY_VAULTWARDEN_DOMAIN "192.168.1.20"; env_set CADDY_BIND_ADDR 0.0.0.0
+env_set VW_DOMAIN "http://localhost:8200"
+px check
+check "a LAN IP is not local: its URL must match" [ "$RC" -eq 1 ]
+check "  tells what to set" has "set VW_DOMAIN=https://192.168.1.20"
+new_sandbox; env_set CADDY_VAULTWARDEN_DOMAIN "203.0.113.7"
+px check
+check "a public IP with the default loopback bind is refused" [ "$RC" -eq 1 ]
+check "  says it is unreachable" has "CADDY_BIND_ADDR=127.0.0.1: Caddy would listen on this host only"
 
 new_sandbox; env_set CADDY_VAULTWARDEN_DOMAIN "vault.localhost"; env_set VW_DOMAIN "http://whatever"
 px check
@@ -176,8 +198,11 @@ check "every problem is reported, not only the first" has "2 problem(s)"
 
 # Only the public service's URL is checked.
 new_sandbox; env_set CADDY_PLAUSIBLE_DOMAIN "analytics.donalabs.dev"; env_set PLAUSIBLE_BASE_URL "https://analytics.donalabs.dev"
+env_set CADDY_BIND_ADDR 0.0.0.0
 px check
 check "mixed local/public: only public services need matching URLs" [ "$RC" -eq 0 ]
+check "  but warns that the local names are reachable from the network" \
+  has "the local domains vault.localhost cal.localhost design.localhost n8n.localhost ai.localhost are reachable from the network"
 
 # --- check: email ------------------------------------------------------------
 for bad in "ops" "ops@" "@donalabs.dev" "ops@donalabs" "ops @donalabs.dev" "a@b@donalabs.dev"; do
@@ -210,6 +235,42 @@ check "  but warns that services bypass Caddy" has "BIND_ADDR=0.0.0.0 also publi
 new_sandbox; env_set BIND_ADDR "0.0.0.0"
 px check
 check "local-only setup does not warn about BIND_ADDR" not has "BIND_ADDR=0.0.0.0"
+
+# --- check: CADDY_BIND_ADDR (where Caddy listens) -----------------------------
+new_sandbox; env_set CADDY_BIND_ADDR 0.0.0.0
+px check
+check "local-only domains + CADDY_BIND_ADDR=0.0.0.0 is refused (would publish them)" [ "$RC" -eq 1 ]
+check "  names what would be exposed" has "anyone who reaches this host can open vault.localhost cal.localhost"
+check "  and the fix" has "Set CADDY_BIND_ADDR=127.0.0.1"
+new_sandbox; env_set CADDY_BIND_ADDR 192.168.1.5
+px check
+check "local-only domains + a LAN bind is refused too" [ "$RC" -eq 1 ]
+new_sandbox; env_set CADDY_BIND_ADDR 127.0.0.1
+px check
+check "local-only domains + CADDY_BIND_ADDR=127.0.0.1 pass" [ "$RC" -eq 0 ]
+
+new_sandbox; public_env; sed -i '/^CADDY_BIND_ADDR=/d' "$SB/.env"
+px check
+check "public domains with the default (loopback) bind are refused" [ "$RC" -eq 1 ]
+check "  tells to set CADDY_BIND_ADDR=0.0.0.0" has "set CADDY_BIND_ADDR=0.0.0.0"
+new_sandbox; public_env; env_set CADDY_BIND_ADDR 127.0.0.1
+px check
+check "public domains with CADDY_BIND_ADDR=127.0.0.1 are refused" [ "$RC" -eq 1 ]
+new_sandbox; public_env
+px check
+check "an all-public setup does not warn about local domains" not has "are reachable from the network"
+
+for bad in "localhost" "::" "[::]" "0.0.0.0:80" "all"; do
+  new_sandbox; public_env; env_set CADDY_BIND_ADDR "$bad"
+  px check
+  check "refuses CADDY_BIND_ADDR='$bad'" [ "$RC" -eq 1 ]
+  check "  says it must be an IPv4 address" has "CADDY_BIND_ADDR='$bad' is not an IPv4 address"
+done
+
+new_sandbox; env_set CADDY_BIND_ADDR 0.0.0.0
+px up
+check "up refuses to publish local-only domains" [ "$RC" -eq 1 ]
+check "  and never calls docker" [ "$(n_calls)" -eq 0 ]
 
 # --- precedence: shell environment > .env > default --------------------------
 new_sandbox; env_set CADDY_VAULTWARDEN_DOMAIN "https://bad"
@@ -268,15 +329,18 @@ check "validate succeeds with the stub" [ "$RC" -eq 0 ]
 for v in "CADDY_VAULTWARDEN_DOMAIN=vault.donalabs.dev" "CADDY_CALCOM_DOMAIN=cal.donalabs.dev" \
          "CADDY_PLAUSIBLE_DOMAIN=analytics.donalabs.dev" "CADDY_PENPOT_DOMAIN=design.donalabs.dev" \
          "CADDY_N8N_DOMAIN=n8n.donalabs.dev" "CADDY_OPENWEBUI_DOMAIN=ai.donalabs.dev" \
-         "CADDY_ACME_EMAIL_DIRECTIVE=email ops@donalabs.dev"; do
-  check "validate passes $v to Caddy" called "$v"
+         "CADDY_ACME_EMAIL=ops@donalabs.dev" "CADDY_ACME_EMAIL_DIRECTIVE=email ops@donalabs.dev"; do
+  check "validate passes $v to Caddy" called_env "$v"
+  check "  by name only (-e ${v%%=*})" called "${v%%=*}"
 done
 check "validate uses CADDY_IMAGE_TAG" called "caddy:2.10-alpine"
+check "no value reaches docker's argv (visible in ps): email" not argv_has "ops@donalabs.dev"
+check "no value reaches docker's argv (visible in ps): domains" not argv_has "donalabs.dev"
 
 new_sandbox
 px validate
-check "validate with defaults passes the *.localhost domains" called "CADDY_OPENWEBUI_DOMAIN=ai.localhost"
-check "  an empty email directive" called "CADDY_ACME_EMAIL_DIRECTIVE="
+check "validate with defaults passes the *.localhost domains" called_env "CADDY_OPENWEBUI_DOMAIN=ai.localhost"
+check "  an empty email directive" called_env "CADDY_ACME_EMAIL_DIRECTIVE="
 check "  and the default image" called "caddy:2-alpine"
 
 # --- compose: CADDY_ACME_EMAIL -> email directive ----------------------------
@@ -289,6 +353,15 @@ if docker compose version >/dev/null 2>&1; then
   check "compose: email set -> 'email <address>'" [ "$(compose_env "$WORK/with.env")" = "email ops@donalabs.dev" ]
   check "compose: email empty -> empty directive" [ "$(compose_env "$WORK/empty.env")" = '""' ]
   check "compose: email unset -> empty directive" [ "$(compose_env "$WORK/unset.env")" = '""' ]
+  # Caddy's published ports follow CADDY_BIND_ADDR, loopback by default.
+  host_ips() { docker compose -f "$REPO/proxy/docker-compose.yml" --env-file "$1" config 2>/dev/null \
+                 | sed -n 's/^ *host_ip: *//p' | sort | uniq -c | tr -s ' ' | sed 's/^ //'; }
+  printf 'CADDY_BIND_ADDR=0.0.0.0\n' > "$WORK/bind.env"
+  printf 'CADDY_BIND_ADDR=\n' > "$WORK/bindempty.env"
+  check "compose: unset CADDY_BIND_ADDR binds 80, 443, 443/udp to 127.0.0.1" [ "$(host_ips "$WORK/unset.env")" = "3 127.0.0.1" ]
+  check "compose: empty CADDY_BIND_ADDR still binds to 127.0.0.1" [ "$(host_ips "$WORK/bindempty.env")" = "3 127.0.0.1" ]
+  check "compose: CADDY_BIND_ADDR=0.0.0.0 binds all three to 0.0.0.0" [ "$(host_ips "$WORK/bind.env")" = "3 0.0.0.0" ]
+  check "compose: .env.example binds to 127.0.0.1" [ "$(host_ips "$REPO/.env.example")" = "3 127.0.0.1" ]
 elif [ "${CI:-}" = "true" ]; then
   fail "docker compose is required in CI for the email directive checks"
 else

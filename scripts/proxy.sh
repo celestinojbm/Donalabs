@@ -15,8 +15,13 @@
 # for each service on a public domain, a public-URL setting (VW_DOMAIN,
 # CALCOM_WEBAPP_URL, PLAUSIBLE_BASE_URL, PENPOT_PUBLIC_URI, N8N_WEBHOOK_URL,
 # N8N_HOSTNAME) that does not point at https://<that domain>. Domains under
-# .localhost and IP addresses are local: Caddy uses its internal CA for them and
-# their URLs are not checked. Settings are read like Docker Compose reads them:
+# .localhost and 127.x addresses are local (this host only): Caddy uses its
+# internal CA for them and their URLs are not checked; any other name or IP is
+# reachable from the network. It also refuses a CADDY_BIND_ADDR (the interface
+# Caddy's ports 80/443 bind to) that does not match: loopback while a domain is
+# public (nobody could reach it, no certificate), or a network-facing bind while
+# every domain is local (it would publish them: any client can ask for
+# vault.localhost by Host/SNI). Settings are read like Docker Compose reads them:
 # shell environment first, then .env, then the compose default.
 # =============================================================================
 set -euo pipefail
@@ -52,12 +57,14 @@ is_hostname() {
   [ "${#h}" -le 253 ] && [[ "$h" =~ ^${label}(\.${label})*$ ]]
 }
 
-# Local: no public certificate. Caddy serves these from its internal CA.
+# Local: resolves to this host only, so no public certificate (Caddy serves it
+# from its internal CA) and no public URL. A LAN or public IP is NOT local: it is
+# reached from other machines, so its services need https://<IP> URLs too.
 is_local_host() {
   local h="${1,,}"
   [ "$h" = localhost ] && return 0
   [[ "$h" == *.localhost ]] && return 0
-  [[ "$h" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && return 0
+  [[ "$h" =~ ^127(\.[0-9]+){3}$ ]] && return 0
   return 1
 }
 
@@ -79,7 +86,7 @@ url_points_at() {
 
 proxy_check() {
   PROXY_ERRORS=0
-  local entry key def val seen="" public=0 email bind
+  local entry key def val seen="" public=0 email bind caddy_bind local_names=""
   local -A domain_of=()
   for entry in "${PROXY_DOMAINS[@]}"; do
     key="${entry%% *}"; def="${entry#* }"
@@ -93,7 +100,11 @@ proxy_check() {
       proxy_problem "$key='$val' is already used by another service (each needs its own hostname)"
     fi
     seen="$seen ${val,,}"
-    is_local_host "$val" || public=1
+    if is_local_host "$val"; then
+      local_names="$local_names $val"
+    else
+      public=1
+    fi
   done
 
   email="$(setting CADDY_ACME_EMAIL)"
@@ -136,6 +147,18 @@ proxy_check() {
     [ "${val,,}" = "${d,,}" ] || proxy_problem "N8N_HOSTNAME is '$val' but its domain is public: set N8N_HOSTNAME=$d"
   fi
 
+  # Where Caddy listens must match the domains (see the header).
+  caddy_bind="$(setting CADDY_BIND_ADDR 127.0.0.1)"
+  if ! [[ "$caddy_bind" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+    proxy_problem "CADDY_BIND_ADDR='$caddy_bind' is not an IPv4 address (127.0.0.1 = this host only, 0.0.0.0 = public)"
+  elif [[ "$caddy_bind" == 127.* ]]; then
+    [ "$public" = 0 ] || proxy_problem "CADDY_BIND_ADDR=$caddy_bind: Caddy would listen on this host only, so the public domains are unreachable and get no certificate: set CADDY_BIND_ADDR=0.0.0.0"
+  elif [ "$public" = 0 ]; then
+    proxy_problem "CADDY_BIND_ADDR=$caddy_bind publishes Caddy to the network although every domain is local: anyone who reaches this host can open${local_names} by sending that name. Set CADDY_BIND_ADDR=127.0.0.1, or give the services real domains"
+  elif [ -n "$local_names" ]; then
+    warn "CADDY_BIND_ADDR=$caddy_bind: the local domains${local_names} are reachable from the network too (any client can send that Host/SNI); a .localhost name does not keep a service private"
+  fi
+
   if [ "$public" = 1 ]; then
     bind="$(setting BIND_ADDR 127.0.0.1)"
     case "$bind" in
@@ -151,20 +174,26 @@ proxy_check() {
   if [ "$public" = 1 ]; then
     ok "proxy check passed (public domains: point their DNS at this host and open ports 80/443)"
   else
-    ok "proxy check passed (local *.localhost domains, internal CA)"
+    ok "proxy check passed (local *.localhost domains, internal CA, Caddy on $caddy_bind only)"
   fi
 }
 
-# -e NAME=value arguments for a `docker run` of Caddy, with the same values the
-# compose file passes (so `validate` checks what `up` would serve).
-caddy_env_args() {
-  local entry key def email
+# Export the values the compose file passes to Caddy (so `validate` checks what
+# `up` would serve) and set CADDY_ENV_ARGS to one `-e NAME` per variable: given
+# only a name, `docker run` takes the value from its environment, so the values
+# (the ACME email included) never show up in the process list (ps).
+caddy_env_export() {
+  local entry key def val email
+  CADDY_ENV_ARGS=()
   for entry in "${PROXY_DOMAINS[@]}"; do
     key="${entry%% *}"; def="${entry#* }"
-    printf '%s\n' -e "$key=$(setting "$key" "$def")"
+    val="$(setting "$key" "$def")"
+    export "$key=$val"
+    CADDY_ENV_ARGS+=(-e "$key")
   done
   email="$(setting CADDY_ACME_EMAIL)"
-  printf '%s\n' -e "CADDY_ACME_EMAIL=$email" -e "CADDY_ACME_EMAIL_DIRECTIVE=${email:+email $email}"
+  export CADDY_ACME_EMAIL="$email" CADDY_ACME_EMAIL_DIRECTIVE="${email:+email $email}"
+  CADDY_ENV_ARGS+=(-e CADDY_ACME_EMAIL -e CADDY_ACME_EMAIL_DIRECTIVE)
 }
 
 require_env
@@ -193,8 +222,8 @@ case "${1:-}" in
   validate)
     require_docker
     tag="$(setting CADDY_IMAGE_TAG 2-alpine)"
-    mapfile -t env_args < <(caddy_env_args)
-    docker run --rm "${env_args[@]}" \
+    caddy_env_export
+    docker run --rm "${CADDY_ENV_ARGS[@]}" \
       -v "${DONALABS_ROOT}/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
       "caddy:${tag}" \
       caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile

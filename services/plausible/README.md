@@ -134,7 +134,7 @@ curl -X POST http://plausible:8000/api/event \
 ## 8. Security considerations
 
 - **Lock registration after setup.** The first account is the admin; leaving `PLAUSIBLE_DISABLE_REGISTRATION=false` lets anyone who reaches the dashboard create an account. Set it to `true` and restart once the owner exists.
-- **Keep it behind HTTPS for real use.** Ports bind to `127.0.0.1` by default; expose Plausible publicly only through the Caddy reverse proxy (`./start.sh proxy`) so traffic and the ingestion endpoint are served over TLS.
+- **Keep it behind HTTPS for real use.** Ports bind to `127.0.0.1` by default; expose Plausible publicly only through the Caddy reverse proxy (`./scripts/proxy.sh up`) so traffic and the ingestion endpoint are served over TLS.
 - **The ClickHouse `ipv4-only.xml` override is load-bearing** on Docker bridges without IPv6 — without it ClickHouse tries to bind an IPv6 address and fails to start. Keep all four `clickhouse/*.xml` mounts in place.
 - **Protect the secrets.** `PLAUSIBLE_SECRET_KEY_BASE` and `PLAUSIBLE_TOTP_VAULT_KEY` sign sessions and encrypt 2FA secrets; rotating them invalidates sessions and stored TOTP. API keys are Bearer tokens — treat them like passwords and scope them per site.
 - **The event store is private.** Postgres and ClickHouse are only on `donalabs_plausible_internal`, never on `donalabs_edge` — don't move them onto the shared network.

@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# =============================================================================
+# DonaLabs — preflight: can THIS host run the full stack?
+#
+#   ./scripts/preflight.sh
+#
+# Read-only: it starts, pulls and writes nothing, and needs no .env, so it can
+# run on a fresh host before generate-secrets.sh / start.sh. It checks what the
+# stack and its scripts need and prints one line per check:
+#
+#   bash        4+       the scripts use associative arrays, ${x,,} and mapfile
+#                        (macOS ships 3.2). This is the `bash` the scripts'
+#                        `#!/usr/bin/env bash` finds in PATH.
+#   openssl, curl        generate-secrets.sh and health.sh
+#   Docker Engine 24+    reachable by this user
+#   Docker Compose 2.20+ the `docker compose` plugin; the root docker-compose.yml
+#                        uses `include:`, which older Compose rejects
+#   RAM                  as seen by the Docker engine: < 7 GiB fails (8 GB is the
+#                        minimum; an 8 GB machine reports ~7.6 GiB), < 15 GiB
+#                        warns (16 GB is the comfortable size)
+#   disk                 the filesystem holding Docker's data: < 60 GB fails
+#                        (~27 GB of images + databases + backups), < 10 GB free
+#                        fails (no room for an update or a backup), < 30 GB free
+#                        warns (a first pull of every image needs ~27 GB)
+#
+# The thresholds come from docs/operational-readiness.md §6–§9 (sizes in GB are
+# 10^9 bytes, as disks are sold). Not checked: free host ports, DNS, 80/443
+# reachability, CPU count.
+#
+# Exit status: 0 when nothing failed (warnings allowed), 1 otherwise.
+# =============================================================================
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+MIN_DOCKER_MAJOR=24
+MIN_COMPOSE_MAJOR=2 MIN_COMPOSE_MINOR=20
+MIN_RAM_MIB=7168        # 7 GiB: below this, the documented 8 GB minimum is not met
+OK_RAM_MIB=15360        # 15 GiB: a 16 GB machine reports a bit under 16 GiB
+MIN_DISK_GB=60
+MIN_FREE_GB=10
+OK_FREE_GB=30
+
+FAILS=0 WARNS=0
+pass()    { ok "$*"; }
+problem() { err "$*"; FAILS=$((FAILS + 1)); }
+caution() { warn "$*"; WARNS=$((WARNS + 1)); }
+
+# MiB -> "N.N GiB", rounded to the nearest tenth, without floating point.
+gib() { local t=$(( ($1 * 10 + 512) / 1024 )); printf '%d.%d GiB' "$(( t / 10 ))" "$(( t % 10 ))"; }
+
+# "MAJOR.MINOR..." (optionally with a leading v) -> "MAJOR MINOR"; 1 if unparsable.
+major_minor() {
+  [[ "${1#v}" =~ ^([0-9]+)\.([0-9]+) ]] || return 1
+  printf '%d %d\n' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))"
+}
+
+echo "DonaLabs preflight: can this host run the full stack?"
+
+# --- tools the scripts need --------------------------------------------------
+if ! command -v bash >/dev/null 2>&1; then
+  problem "bash is not in PATH (the scripts run with #!/usr/bin/env bash)"
+else
+  bash_v="$(bash -c 'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"' 2>/dev/null || true)"
+  if ! read -r bmaj _ < <(major_minor "$bash_v"); then
+    problem "cannot tell the version of the bash in PATH ($(command -v bash))"
+  elif [ "$bmaj" -ge 4 ]; then
+    pass "bash $bash_v (4+ needed)"
+  else
+    problem "bash $bash_v in PATH ($(command -v bash)): the scripts need bash 4+ (on macOS: brew install bash)"
+  fi
+fi
+
+for tool in openssl curl; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    pass "$tool"
+  else
+    case "$tool" in
+      openssl) problem "openssl is not installed (generate-secrets.sh needs it)" ;;
+      curl)    problem "curl is not installed (health.sh needs it)" ;;
+    esac
+  fi
+done
+
+# --- Docker ------------------------------------------------------------------
+docker_up=0
+if ! command -v docker >/dev/null 2>&1; then
+  problem "docker is not installed (Docker Engine ${MIN_DOCKER_MAJOR}+ needed)"
+else
+  if ! server_v="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" || [ -z "$server_v" ]; then
+    problem "cannot reach the Docker daemon: is it running, and is this user allowed to use it (docker group)?"
+  else
+    docker_up=1
+    if ! read -r dmaj _ < <(major_minor "$server_v"); then
+      problem "cannot tell the Docker Engine version ('$server_v'); ${MIN_DOCKER_MAJOR}+ is needed"
+    elif [ "$dmaj" -ge "$MIN_DOCKER_MAJOR" ]; then
+      pass "Docker Engine $server_v (${MIN_DOCKER_MAJOR}+ needed)"
+    else
+      problem "Docker Engine $server_v is too old: ${MIN_DOCKER_MAJOR}+ is needed"
+    fi
+  fi
+
+  if ! compose_v="$(docker compose version --short 2>/dev/null)" || [ -z "$compose_v" ]; then
+    problem "the docker compose plugin is missing (the standalone docker-compose v1 does not count): install docker-compose-plugin ${MIN_COMPOSE_MAJOR}.${MIN_COMPOSE_MINOR}+"
+  elif ! read -r cmaj cmin < <(major_minor "$compose_v"); then
+    problem "cannot tell the Docker Compose version ('$compose_v'); ${MIN_COMPOSE_MAJOR}.${MIN_COMPOSE_MINOR}+ is needed"
+  elif [ "$cmaj" -gt "$MIN_COMPOSE_MAJOR" ] || { [ "$cmaj" -eq "$MIN_COMPOSE_MAJOR" ] && [ "$cmin" -ge "$MIN_COMPOSE_MINOR" ]; }; then
+    pass "Docker Compose ${compose_v#v} (${MIN_COMPOSE_MAJOR}.${MIN_COMPOSE_MINOR}+ needed: the root compose uses include)"
+  else
+    problem "Docker Compose ${compose_v#v} is too old: ${MIN_COMPOSE_MAJOR}.${MIN_COMPOSE_MINOR}+ is needed (the root docker-compose.yml uses include)"
+  fi
+fi
+
+# --- RAM and disk, as the Docker engine sees them -----------------------------
+# The engine's view is what the containers get, also when it runs in a VM
+# (Docker Desktop), where the host's own RAM and disk would mislead.
+if [ "$docker_up" -eq 1 ]; then
+  mem_bytes="" root_dir=""
+  if info="$(docker info --format '{{.MemTotal}} {{.DockerRootDir}}' 2>/dev/null)"; then
+    read -r mem_bytes root_dir <<<"$info" || true
+  fi
+
+  if ! [[ "$mem_bytes" =~ ^[0-9]+$ ]]; then
+    caution "RAM not checked: docker info did not report it (8 GB minimum, 16 GB comfortable)"
+  else
+    mib=$(( mem_bytes / 1048576 ))
+    if [ "$mib" -lt "$MIN_RAM_MIB" ]; then
+      problem "RAM $(gib "$mib"): below the 8 GB minimum (cold start runs Penpot's JVM, Cal.com and Plausible migrations at once)"
+    elif [ "$mib" -lt "$OK_RAM_MIB" ]; then
+      caution "RAM $(gib "$mib"): enough to start (8 GB minimum); 16 GB is comfortable for real use"
+    else
+      pass "RAM $(gib "$mib") (8 GB minimum, 16 GB comfortable)"
+    fi
+  fi
+
+  df_line=""
+  if [ -n "$root_dir" ]; then
+    df_line="$(df -Pk -- "$root_dir" 2>/dev/null | tail -n 1)" || df_line=""
+  fi
+  # Columns of `df -P`: filesystem, 1024-blocks, used, available, capacity, mount.
+  read -r _ size_kb _ avail_kb _ <<<"$df_line" || true
+  if [ -z "$root_dir" ] || ! [[ "${size_kb:-}" =~ ^[0-9]+$ && "${avail_kb:-}" =~ ^[0-9]+$ ]]; then
+    caution "disk not checked: cannot measure Docker's data directory${root_dir:+ ($root_dir)} from here (on Docker Desktop, give its VM ${MIN_DISK_GB}+ GB)"
+  else
+    size_gb=$(( size_kb * 1024 / 1000000000 ))
+    free_gb=$(( avail_kb * 1024 / 1000000000 ))
+    where="disk for Docker data ($root_dir): ${size_gb} GB, ${free_gb} GB free"
+    if [ "$size_gb" -lt "$MIN_DISK_GB" ]; then
+      problem "$where: the filesystem is below the ${MIN_DISK_GB} GB minimum (~27 GB of images, plus databases and backups)"
+    elif [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
+      problem "$where: under ${MIN_FREE_GB} GB free leaves no room for an image update or a backup"
+    elif [ "$free_gb" -lt "$OK_FREE_GB" ]; then
+      caution "$where: a first pull of every image needs ~27 GB (fine if they are already pulled)"
+    else
+      pass "$where (${MIN_DISK_GB}+ GB, ${OK_FREE_GB}+ GB free)"
+    fi
+  fi
+else
+  caution "RAM and disk not checked: they are read from the Docker daemon"
+fi
+
+echo
+if [ "$FAILS" -gt 0 ]; then
+  err "preflight failed: $FAILS problem(s), $WARNS warning(s)"
+  exit 1
+fi
+ok "preflight passed ($WARNS warning(s))"

@@ -44,18 +44,26 @@ trap cleanup EXIT
 
 # --- local HTTP server -------------------------------------------------------
 # Answers each path with the status code listed in $WORK/status ("path code"
-# per line, re-read on every request); unlisted paths get 200.
+# per line, re-read on every request); unlisted paths get 200. A line
+# "auth path TOKEN" makes that path answer 401 unless the request carries
+# "Authorization: Bearer TOKEN". Every request is logged to $WORK/status.log
+# as "path<TAB>authorization header".
 cat > "$WORK/server.py" <<'PY'
 import http.server, sys
 status_file, port_file = sys.argv[1], sys.argv[2]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         code = 200
+        auth = self.headers.get("Authorization", "")
+        with open(status_file + ".log", "a") as log:
+            log.write(self.path + "\t" + auth + "\n")
         with open(status_file) as f:
             for line in f:
                 parts = line.split()
                 if len(parts) == 2 and parts[0] == self.path:
                     code = int(parts[1])
+                if len(parts) == 3 and parts[0] == "auth" and parts[1] == self.path:
+                    code = 200 if auth == "Bearer " + parts[2] else 401
         self.send_response(code)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -108,12 +116,33 @@ case "${1:-}" in
       esac
     fi
     exit 0 ;;
+  # `docker exec donalabs-open-webui sh -c SCRIPT`: runs SCRIPT here (real sh,
+  # real curl) with only the container env Open WebUI gets from compose, taken
+  # from FAKE_OLLAMA / FAKE_OPENAI / FAKE_OPENAI_KEY. FAKE_EXEC_FAIL: the
+  # container is not running. Inside, `curl` is a shim that logs its argv (what
+  # the host's `ps` shows) to ../curl.argv; FAKE_NOCURL: no curl at all.
+  exec)
+    [ -z "${FAKE_EXEC_FAIL:-}" ] || { echo "Error response from daemon: container is not running" >&2; exit 1; }
+    [ "${2:-}" = donalabs-open-webui ] && [ "${3:-}" = sh ] && [ "${4:-}" = -c ] \
+      || { echo "docker stub: unexpected exec: $*" >&2; exit 99; }
+    cbin="$(cd "$(dirname "$0")/.." && pwd)/cbin"
+    cpath="$cbin:$PATH"
+    [ -z "${FAKE_NOCURL:-}" ] || cpath="$cbin/empty"
+    exec env -i PATH="$cpath" OLLAMA_BASE_URL="${FAKE_OLLAMA:-}" \
+      OPENAI_API_BASE_URL="${FAKE_OPENAI:-}" OPENAI_API_KEY="${FAKE_OPENAI_KEY:-}" \
+      "$(command -v sh)" -c "$5" ;;
   *) echo "docker stub: unsupported: $*" >&2; exit 1 ;;
 esac
 SH
-  chmod +x "$SB/bin/docker" "$SB/scripts/health.sh"
+  mkdir -p "$SB/cbin/empty"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/curl.argv"\nexec %s "$@"\n' \
+    "$SB" "$(command -v curl)" > "$SB/cbin/curl"
+  chmod +x "$SB/bin/docker" "$SB/cbin/curl" "$SB/scripts/health.sh"
+  : > "$SB/curl.argv"
   : > "$WORK/status"
+  : > "$WORK/status.log"
   export FAKE_PS="" FAKE_PS_FAIL=""
+  export FAKE_EXEC_FAIL="" FAKE_NOCURL="" FAKE_OLLAMA="" FAKE_OPENAI="" FAKE_OPENAI_KEY=""
 }
 
 run_health() {
@@ -218,6 +247,107 @@ export FAKE_PS_FAIL=1
 echo "/alive 503" > "$WORK/status"
 run_health
 check "ps --format fails, an endpoint down: exit 1" [ "$RC" -eq 1 ]
+
+# --- 6. Open WebUI model provider (advisory: never changes the exit status) ---
+# Lines of the provider section only.
+prov_out() { sed -n '/== Open WebUI model provider ==/,$p' <<< "$OUT"; }
+
+new_sandbox
+run_health
+check "no provider: exit 0 (advisory)" [ "$RC" -eq 0 ]
+check "no provider: says none is set" grep -q 'none set: OPENWEBUI_OLLAMA_BASE_URL and OPENWEBUI_OPENAI_API_BASE_URL' <<< "$OUT"
+check "no provider: points at the admin Connections page" grep -q 'Admin Panel → Settings → Connections' <<< "$OUT"
+check "no provider: still the success verdict" grep -q 'all 6 probed services reachable' <<< "$OUT"
+check "no provider: exec ran nothing against the server" not grep -q '/api/tags\|/models' "$WORK/status.log"
+
+new_sandbox
+export FAKE_OLLAMA="http://127.0.0.1:$PORT/"
+run_health
+check "ollama up: exit 0" [ "$RC" -eq 0 ]
+check "ollama up: reported with its code" grep -q "ollama: http://127.0.0.1:$PORT answered 200" <<< "$OUT"
+check "ollama up: probed /api/tags (trailing / of the base URL dropped)" grep -q $'^/api/tags\t$' "$WORK/status.log"
+check "ollama up: no 'none set' warning" not grep -q 'none set' <<< "$OUT"
+
+new_sandbox
+export FAKE_OLLAMA="http://127.0.0.1:$DEAD_PORT"
+run_health
+check "ollama down: exit still 0" [ "$RC" -eq 0 ]
+check "ollama down: unreachable" grep -q "ollama: http://127.0.0.1:$DEAD_PORT unreachable from the container" <<< "$OUT"
+check "ollama down (not host.docker.internal): no OLLAMA_HOST hint" not grep -q 'OLLAMA_HOST' <<< "$OUT"
+
+# host.docker.internal does not resolve here, which curl reports like a refused
+# connection (000): enough to check the host-Ollama hint.
+new_sandbox
+export FAKE_OLLAMA="http://host.docker.internal:$DEAD_PORT"
+run_health
+check "host ollama down: exit 0" [ "$RC" -eq 0 ]
+check "host ollama down: suggests the Docker bridge, not only 127.0.0.1" grep -q 'OLLAMA_HOST=172.17.0.1:11434' <<< "$OUT"
+check "host ollama down: warns that 0.0.0.0 exposes it" grep -q '0.0.0.0 also works but exposes Ollama' <<< "$OUT"
+
+new_sandbox
+echo "/api/tags 500" > "$WORK/status"
+export FAKE_OLLAMA="http://127.0.0.1:$PORT"
+run_health
+check "ollama 500: exit 0" [ "$RC" -eq 0 ]
+check "ollama 500: the code is shown" grep -q "ollama: http://127.0.0.1:$PORT answered 500$" <<< "$OUT"
+
+new_sandbox
+echo "auth /v1/models sk-test-GOODKEY" > "$WORK/status"
+export FAKE_OPENAI="http://127.0.0.1:$PORT/v1" FAKE_OPENAI_KEY="sk-test-GOODKEY"
+run_health
+check "openai good key: exit 0" [ "$RC" -eq 0 ]
+check "openai good key: answered 200" grep -q "openai: http://127.0.0.1:$PORT/v1 answered 200" <<< "$OUT"
+check "openai: probed /v1/models with the container's key" grep -q $'^/v1/models\tBearer sk-test-GOODKEY$' "$WORK/status.log"
+check "openai: the key is never printed" not grep -q 'GOODKEY' <<< "$OUT"
+check "openai: curl really ran in the container" grep -q '/v1/models' "$SB/curl.argv"
+check "openai: the key is in no argv (host ps shows container processes)" not grep -q 'GOODKEY' "$SB/curl.argv"
+
+new_sandbox
+echo "auth /v1/models sk-test-GOODKEY" > "$WORK/status"
+export FAKE_OPENAI="http://127.0.0.1:$PORT/v1" FAKE_OPENAI_KEY="sk-test-WRONGKEY"
+run_health
+check "openai wrong key: exit 0" [ "$RC" -eq 0 ]
+check "openai wrong key: says the key was refused" grep -q 'answered 401: the key was refused (check OPENWEBUI_OPENAI_API_KEY)' <<< "$OUT"
+check "openai wrong key: the key is never printed" not grep -q 'WRONGKEY' <<< "$OUT"
+
+# Both providers: one line each. Credentials in a URL are not printed.
+new_sandbox
+export FAKE_OLLAMA="http://admin:s3cretpw@127.0.0.1:$PORT" FAKE_OPENAI="http://127.0.0.1:$DEAD_PORT/v1"
+run_health
+check "both: ollama line" grep -q "ollama: http://127.0.0.1:$PORT answered 200" <<< "$OUT"
+check "both: openai line" grep -q "openai: http://127.0.0.1:$DEAD_PORT/v1 unreachable from the container" <<< "$OUT"
+check "both: user:pass@ in a URL is not printed" not grep -q 's3cretpw' <<< "$OUT"
+
+# The container cannot run commands: said so, never silently skipped.
+new_sandbox
+export FAKE_EXEC_FAIL=1
+run_health
+check "exec fails: exit 0 when the endpoints are up" [ "$RC" -eq 0 ]
+check "exec fails: says the provider was not checked" grep -q 'not checked: cannot run a command in donalabs-open-webui' <<< "$OUT"
+check "exec fails: no 'none set' claim" not grep -q 'none set' <<< "$OUT"
+new_sandbox
+export FAKE_EXEC_FAIL=1
+echo "/alive 503" > "$WORK/status"
+run_health
+check "exec fails, an endpoint down: still exit 1" [ "$RC" -eq 1 ]
+
+# No curl in the container: said so, never "unreachable" (nor a URL lost).
+new_sandbox
+export FAKE_NOCURL=1 FAKE_OLLAMA="http://127.0.0.1:$PORT"
+run_health
+check "no curl: exit 0" [ "$RC" -eq 0 ]
+check "no curl: says the provider was not checked" grep -q 'not checked: curl is not available in donalabs-open-webui' <<< "$OUT"
+check "no curl: no unreachable claim" not grep -q 'unreachable' <<< "$OUT"
+new_sandbox
+export FAKE_NOCURL=1
+run_health
+check "no curl, no provider: still 'none set'" grep -q 'none set' <<< "$OUT"
+
+# The verdict stays the last line: the provider section comes before it.
+new_sandbox
+export FAKE_OLLAMA="http://127.0.0.1:$DEAD_PORT"
+run_health
+check "provider section precedes the verdict" grep -q 'all 6 probed services reachable' <<< "$(prov_out | tail -n 1)"
 
 echo "health.sh: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

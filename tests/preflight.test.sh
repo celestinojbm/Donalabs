@@ -5,9 +5,9 @@
 # (no .env needed, no docker call beyond version/info).
 #
 # The script runs from a copy of scripts/ (no .env next to it) with a PATH that
-# holds only stubs local to this test (docker, df, bash, openssl, curl) plus the
-# two coreutils it needs (dirname, tail), so a tool can be "uninstalled" by
-# deleting its stub.
+# holds only stubs local to this test (docker, df, uname, bash, openssl, curl)
+# plus the two coreutils it needs (dirname, tail), so a tool can be
+# "uninstalled" by deleting its stub.
 #
 #   bash tests/preflight.test.sh
 set -euo pipefail
@@ -25,6 +25,7 @@ fail() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; [ -z "${2:-}" ] || printf
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+CTD="$WORK/containerd root"   # DONALABS_CONTAINERD_ROOT for every run
 mkdir -p "$WORK/repo/scripts" "$WORK/base"
 cp "$REPO/scripts/preflight.sh" "$REPO/scripts/lib.sh" "$WORK/repo/scripts/"
 for t in dirname tail; do ln -s "$(command -v "$t")" "$WORK/base/$t"; done
@@ -33,7 +34,7 @@ for t in dirname tail; do ln -s "$(command -v "$t")" "$WORK/base/$t"; done
 # docker, driven by:
 #   S_SERVER   `docker version --format {{.Server.Version}}`; empty = daemon down
 #   S_COMPOSE  `docker compose version --short`; empty = plugin missing
-#   S_INFO     `docker info --format ...` output; "FAIL" = exits 1
+#   S_INFO     `docker info --format ...` output (see info()); "FAIL" = exits 1
 # Every call is appended to $WORK/docker.log.
 mkstubs() {
   rm -rf "${WORK:?}/bin"; mkdir -p "$WORK/bin"
@@ -50,14 +51,23 @@ case "\$1" in
   *)       echo "stub docker: unexpected call: \$*" >&2; exit 99 ;;
 esac
 EOF
-  # df -Pk DIR, driven by S_DF="SIZE_KB AVAIL_KB" or "FAIL".
+  # df -Pk DIR, driven by S_DF="SIZE_KB AVAIL_KB" or "FAIL" (no such dir). For
+  # the containerd root, by S_DF_CTD the same way: "" = the same filesystem as
+  # S_DF, any other value = another filesystem (/dev/sdb1).
   cat > "$WORK/bin/df" <<EOF
 #!$REAL_BASH
 printf '%s\n' "\$*" >> "$WORK/df.log"
-[ "\${S_DF:-}" != FAIL ] || { echo "df: \${*: -1}: No such file or directory" >&2; exit 1; }
-read -r size avail <<<"\${S_DF:-}"
+dev=/dev/sda1 spec="\${S_DF:-}"
+if [ "\${*: -1}" = "$CTD" ] && [ -n "\${S_DF_CTD:-}" ]; then dev=/dev/sdb1 spec="\$S_DF_CTD"; fi
+[ "\$spec" != FAIL ] || { echo "df: \${*: -1}: No such file or directory" >&2; exit 1; }
+read -r size avail <<<"\$spec"
 echo "Filesystem     1024-blocks      Used Available Capacity Mounted on"
-echo "/dev/sda1      \$size 1 \$avail 1% /"
+echo "\$dev      \$size 1 \$avail 1% /"
+EOF
+  # uname -n: this machine's hostname, S_HOST.
+  cat > "$WORK/bin/uname" <<EOF
+#!$REAL_BASH
+[ "\$1" = -n ] && printf '%s\n' "\$S_HOST"
 EOF
   # bash in PATH, driven by S_BASH ("" = the real one, else the version it reports).
   cat > "$WORK/bin/bash" <<EOF
@@ -72,19 +82,28 @@ EOF
 
 GIB=1073741824
 KB_PER_GB=976563   # 10^9 bytes in KiB, rounded up
+# info MEM_BYTES ROOT_DIR [ENGINE_HOST [DRIVER_STATUS [SECURITY_OPTIONS]]]: what
+# `docker info --format` prints, one field per line. ENGINE_HOST defaults to
+# this machine (a local engine), DRIVER_STATUS to the classic overlay2 store.
+info() {
+  printf '%s\n%s\n%s\n%s\n%s' "$1" "${3-$S_HOST}" "${4-extfs true false }" \
+    "${5-name=seccomp,profile=builtin }" "$2"
+}
+SNAP="io.containerd.snapshotter.v1 "   # DriverStatus of the containerd image store
 # A healthy host: Docker 29, Compose 2.29, 16 GB RAM (15.6 GiB), 250 GB disk, 120 GB free.
 healthy() {
-  S_SERVER="29.1.3" S_COMPOSE="2.29.7" S_BASH=""
-  S_INFO="$(( 156 * GIB / 10 )) /var/lib/docker"
-  S_DF="$(( 250 * KB_PER_GB )) $(( 120 * KB_PER_GB ))"
+  S_SERVER="29.1.3" S_COMPOSE="2.29.7" S_BASH="" S_HOST="optiplex"
+  S_INFO="$(info "$(( 156 * GIB / 10 ))" /var/lib/docker)"
+  S_DF="$(( 250 * KB_PER_GB )) $(( 120 * KB_PER_GB ))" S_DF_CTD=""
 }
 
 OUT="" RC=0
 run() {   # run preflight with the current S_* settings
   : > "$WORK/docker.log"; : > "$WORK/df.log"
   RC=0
-  OUT="$(env -i PATH="$WORK/bin:$WORK/base" HOME="$WORK" \
-           S_SERVER="$S_SERVER" S_COMPOSE="$S_COMPOSE" S_INFO="$S_INFO" S_DF="$S_DF" S_BASH="$S_BASH" \
+  OUT="$(env -i PATH="$WORK/bin:$WORK/base" HOME="$WORK" DONALABS_CONTAINERD_ROOT="$CTD" \
+           S_SERVER="$S_SERVER" S_COMPOSE="$S_COMPOSE" S_INFO="$S_INFO" S_DF="$S_DF" \
+           S_DF_CTD="$S_DF_CTD" S_BASH="$S_BASH" S_HOST="$S_HOST" \
            "$REAL_BASH" "$WORK/repo/scripts/preflight.sh" 2>&1)" || RC=$?
 }
 
@@ -115,12 +134,13 @@ lacks "healthy host: no failure line" "✗"
 if [ ! -e "$WORK/repo/.env" ] && ! has ".env"; then pass "needs no .env and creates none"
 else fail "needs no .env and creates none" "$OUT"; fi
 calls="$(sort -u "$WORK/docker.log" | tr '\n' '|')"
-if [ "$calls" = "compose version --short|info --format {{.MemTotal}} {{.DockerRootDir}}|version --format {{.Server.Version}}|" ]; then
+want_info='info --format {{.MemTotal}}{{"\n"}}{{.Name}}{{"\n"}}{{range .DriverStatus}}{{index . 1}} {{end}}{{"\n"}}{{range .SecurityOptions}}{{.}} {{end}}{{"\n"}}{{.DockerRootDir}}'
+if [ "$calls" = "compose version --short|$want_info|version --format {{.Server.Version}}|" ]; then
   pass "read-only: only docker version / compose version / info"
 else fail "read-only: only docker version / compose version / info" "calls: $calls"; fi
 if [ "$(cat "$WORK/df.log")" = "-Pk -- /var/lib/docker" ]; then pass "disk is measured where Docker keeps its data"
 else fail "disk is measured where Docker keeps its data" "df: $(cat "$WORK/df.log")"; fi
-healthy; S_INFO="$(( 16 * GIB )) /srv/docker data"; run
+healthy; S_INFO="$(info "$(( 16 * GIB ))" "/srv/docker data")"; run
 expect "a DockerRootDir with a space is measured whole" 0 "(/srv/docker data)"
 if [ "$(cat "$WORK/df.log")" = "-Pk -- /srv/docker data" ]; then pass "df gets the whole path"
 else fail "df gets the whole path" "df: $(cat "$WORK/df.log")"; fi
@@ -175,19 +195,19 @@ healthy; S_COMPOSE="2.x"; run
 expect "unparsable compose version fails" 1 "cannot tell the Docker Compose version ('2.x')"
 
 # --- RAM -----------------------------------------------------------------------
-healthy; S_INFO="$(( 69 * GIB / 10 )) /var/lib/docker"; run
+healthy; S_INFO="$(info "$(( 69 * GIB / 10 ))" /var/lib/docker)"; run
 expect "6.9 GiB RAM fails" 1 "✗ RAM 6.9 GiB: below the 8 GB minimum"
-healthy; S_INFO="$(( 7 * GIB )) /var/lib/docker"; run
+healthy; S_INFO="$(info "$(( 7 * GIB ))" /var/lib/docker)"; run
 expect "7.0 GiB RAM warns, does not fail" 0 "! RAM 7.0 GiB: enough to start" "preflight passed (1 warning(s))"
-healthy; S_INFO="8161000000 /var/lib/docker"; run      # what an 8 GB machine reports
+healthy; S_INFO="$(info "8161000000" /var/lib/docker)"; run      # what an 8 GB machine reports
 expect "an 8 GB machine (7.6 GiB) warns, does not fail" 0 "! RAM 7.6 GiB: enough to start"
-healthy; S_INFO="$(( 15 * GIB - 1 )) /var/lib/docker"; run
+healthy; S_INFO="$(info "$(( 15 * GIB - 1 ))" /var/lib/docker)"; run
 expect "just under 15 GiB RAM warns" 0 "! RAM" "enough to start"
-healthy; S_INFO="$(( 15 * GIB )) /var/lib/docker"; run
+healthy; S_INFO="$(info "$(( 15 * GIB ))" /var/lib/docker)"; run
 expect "15 GiB RAM passes" 0 "✓ RAM 15.0 GiB"
 healthy; S_INFO="FAIL"; run
 expect "docker info failing: RAM and disk warn, not fail" 0 "! RAM not checked" "! disk not checked"
-healthy; S_INFO=" /var/lib/docker"; run
+healthy; S_INFO="$(info "" /var/lib/docker)"; run
 expect "no MemTotal: RAM warns" 0 "! RAM not checked"
 
 # --- disk ----------------------------------------------------------------------
@@ -207,15 +227,60 @@ healthy; S_DF="$(( 250 * KB_PER_GB )) $(( 30 * KB_PER_GB ))"; run
 expect "30 GB free passes" 0 "✓ disk for Docker data (/var/lib/docker): 250 GB, 30 GB free"
 healthy; S_DF="FAIL"; run
 expect "unmeasurable data dir (Docker Desktop) warns" 0 "! disk not checked" "(/var/lib/docker)" "Docker Desktop"
-healthy; S_INFO="$(( 16 * GIB ))"; run
+healthy; S_INFO="$(info "$(( 16 * GIB ))" "")"; run
 expect "no DockerRootDir: disk warns" 0 "! disk not checked"
 if [ ! -s "$WORK/df.log" ]; then pass "no DockerRootDir: df not run"
 else fail "no DockerRootDir: df not run" "$(cat "$WORK/df.log")"; fi
 
+# --- where Docker really writes: containerd image store, VMs, remote engines -----
+# Docker 29+ defaults to the containerd image store. With the stock
+# docker.service (dockerd --containerd=/run/containerd/containerd.sock) images
+# land in containerd's root, /var/lib/containerd, not in DockerRootDir
+# (checked on Engine 29.9.3: a 60 MB image grew /var/lib/containerd by 230 MB
+# and /var/lib/docker by 44 KB).
+healthy; S_INFO="$(info "$(( 16 * GIB ))" /var/lib/docker optiplex "$SNAP")"
+S_DF_CTD="$(( 40 * KB_PER_GB )) $(( 30 * KB_PER_GB ))"; run
+expect "containerd store: images on a 40 GB filesystem fail although Docker's 250 GB passes" 1 \
+  "✓ disk for Docker data (/var/lib/docker): 250 GB, 120 GB free" \
+  "✗ disk for images ($CTD): 40 GB, 30 GB free: the filesystem is below the 60 GB minimum"
+healthy; S_INFO="$(info "$(( 16 * GIB ))" /var/lib/docker optiplex "$SNAP")"
+S_DF_CTD="$(( 250 * KB_PER_GB )) $(( 5 * KB_PER_GB ))"; run
+expect "containerd store: 5 GB free where the images go fails" 1 \
+  "✗ disk for images ($CTD): 250 GB, 5 GB free: under 10 GB free"
+healthy; S_INFO="$(info "$(( 16 * GIB ))" /var/lib/docker optiplex "$SNAP")"; run
+expect "containerd store on Docker's filesystem: passes" 0 "✓ disk for Docker data (/var/lib/docker)"
+lacks "containerd store on Docker's filesystem: one disk line" "disk for images"
+if [ "$(cat "$WORK/df.log")" = "-Pk -- /var/lib/docker"$'\n'"-Pk -- $CTD" ]; then pass "containerd store: both directories measured"
+else fail "containerd store: both directories measured" "df: $(cat "$WORK/df.log")"; fi
+healthy; S_INFO="$(info "$(( 16 * GIB ))" /var/lib/docker optiplex "$SNAP")"; S_DF_CTD="FAIL"; run
+expect "containerd store, no containerd root here (dockerd's own containerd): passes" 0 "✓ disk for Docker data"
+lacks "no containerd root: no images line" "disk for images"
+healthy; S_DF_CTD="$(( 40 * KB_PER_GB )) $(( 30 * KB_PER_GB ))"; run
+expect "classic overlay2 store: the containerd root is not judged" 0 "✓ disk for Docker data"
+if [ "$(cat "$WORK/df.log")" = "-Pk -- /var/lib/docker" ]; then pass "classic store: only DockerRootDir measured"
+else fail "classic store: only DockerRootDir measured" "df: $(cat "$WORK/df.log")"; fi
+healthy; S_INFO="$(info "$(( 16 * GIB ))" /home/u/.local/share/docker optiplex "$SNAP" "name=seccomp,profile=builtin name=rootless ")"
+S_DF_CTD="$(( 40 * KB_PER_GB )) $(( 30 * KB_PER_GB ))"; run
+expect "rootless engine: the system containerd root is not judged" 0 "✓ disk for Docker data (/home/u/.local/share/docker)"
+# Docker Desktop's VM, or `docker context use` / DOCKER_HOST pointing at
+# another machine: DockerRootDir is a path over there, and a same-named
+# directory here (Docker Engine installed next to Desktop, a Linux laptop) is
+# the wrong disk.
+for h in docker-desktop optiplex-remote; do
+  healthy; S_INFO="$(info "$(( 16 * GIB ))" /var/lib/docker "$h")"; run
+  expect "engine on another machine ($h): disk warns, RAM still checked" 0 \
+    "! disk not checked: the Docker engine runs on '$h', not on this machine" "Docker Desktop" "✓ RAM 16.0 GiB"
+  if [ ! -s "$WORK/df.log" ]; then pass "engine on $h: df not run"
+  else fail "engine on $h: df not run" "df: $(cat "$WORK/df.log")"; fi
+done
+rm "$WORK/bin/uname"; healthy; run
+expect "no uname: the engine is taken as local and its disk is measured" 0 "✓ disk for Docker data"
+mkstubs
+
 # --- several problems at once ----------------------------------------------------
 rm "$WORK/bin/openssl"
-S_SERVER="23.0.0" S_COMPOSE="2.17.0" S_BASH="3.2"
-S_INFO="$(( 4 * GIB )) /var/lib/docker"
+S_SERVER="23.0.0" S_COMPOSE="2.17.0" S_BASH="3.2" S_HOST="optiplex" S_DF_CTD=""
+S_INFO="$(info "$(( 4 * GIB ))" /var/lib/docker)"
 S_DF="$(( 40 * KB_PER_GB )) $(( 35 * KB_PER_GB ))"
 run
 expect "every problem is reported, with the count" 1 \

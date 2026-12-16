@@ -54,8 +54,10 @@ account, which you should lock down afterwards).
 
 **Requirements:** Docker Engine 24+ and the Docker Compose plugin 2.20+ (the root
 `docker-compose.yml` uses `include:`), 8 GB RAM minimum (16 GB comfortable), a
-60 GB+ disk for Docker's data (~27 GB of images alone; 100 GB+ once backups
-accumulate), plus `bash` 4+, `openssl` and `curl` for the scripts. See
+60 GB+ disk wherever Docker writes (its data root and, with the containerd image
+store, the default on a fresh Engine 29+, `/var/lib/containerd`, where the images
+go: ~27 GB alone; 100 GB+ once backups accumulate), plus `bash` 4+, `openssl` and
+`curl` for the scripts. See
 [docs/operational-readiness.md §9](docs/operational-readiness.md).
 `./scripts/preflight.sh` checks all of this and exits 1 if something falls short.
 
@@ -119,7 +121,7 @@ donalabs/
 
 | Task | Command |
 |---|---|
-| Check the host (read-only) | `./scripts/preflight.sh` (Docker 24+, Compose 2.20+, RAM, disk for Docker data, bash 4+, openssl, curl; exit 1 on a failure, warnings only print) |
+| Check the host (read-only) | `./scripts/preflight.sh` (Docker 24+, Compose 2.20+, RAM, disk for Docker data and images, bash 4+, openssl, curl; exit 1 on a failure, warnings only print) |
 | Start all (or a subset) | `./start.sh` · `./start.sh n8n vaultwarden` |
 | Stop (keep data) | `./stop.sh` · `./stop.sh --down` (remove containers, keep volumes) |
 | Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates) |

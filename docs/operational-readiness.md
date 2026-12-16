@@ -247,7 +247,7 @@ recommendations, not measured limits.
 |---|---|---|
 | CPU | 4 vCPU | 4–8 vCPU |
 | RAM | **8 GB** | **16 GB** |
-| Disk | **60–80 GB SSD** | **100 GB+ SSD** |
+| Disk | **60 GB SSD** | **100 GB+ SSD** |
 
 Rationale:
 

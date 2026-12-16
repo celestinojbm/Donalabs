@@ -49,7 +49,7 @@ Then open the URLs above and create your first account in each service. See each
 service README for the first-run steps (most default to open signup for the first
 account, which you should lock down afterwards).
 
-**Requirements:** Docker Engine 24+ and Docker Compose v2, ~8 GB RAM and ~30 GB
+**Requirements:** Docker Engine 24+ and Docker Compose v2, ~8 GB RAM and ~60 GB
 disk to run the full stack, plus `openssl` and `bash` for the scripts.
 
 ---

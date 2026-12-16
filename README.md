@@ -29,6 +29,9 @@ Each service has its own detailed guide under [`services/<name>/README.md`](serv
 ## Quick start
 
 ```bash
+# 0. Check this host can run the stack (read-only: Docker, Compose, RAM, disk, tools)
+./scripts/preflight.sh
+
 # 1. Generate the environment file and all secrets
 ./scripts/generate-secrets.sh          # creates .env from .env.example, fills secrets
 
@@ -49,8 +52,14 @@ Then open the URLs above and create your first account in each service. See each
 service README for the first-run steps (most default to open signup for the first
 account, which you should lock down afterwards).
 
-**Requirements:** Docker Engine 24+ and Docker Compose v2, ~8 GB RAM and ~30 GB
-disk to run the full stack, plus `openssl` and `bash` for the scripts.
+**Requirements:** Docker Engine 24+ and the Docker Compose plugin 2.20+ (the root
+`docker-compose.yml` uses `include:`), 8 GB RAM minimum (16 GB comfortable), a
+60 GB+ disk wherever Docker writes (its data root and, with the containerd image
+store, the default on a fresh Engine 29+, `/var/lib/containerd`, where the images
+go: ~27 GB alone; 100 GB+ once backups accumulate), plus `bash` 4+, `openssl` and
+`curl` for the scripts. See
+[docs/operational-readiness.md §9](docs/operational-readiness.md).
+`./scripts/preflight.sh` checks all of this and exits 1 if something falls short.
 
 ---
 
@@ -112,6 +121,7 @@ donalabs/
 
 | Task | Command |
 |---|---|
+| Check the host (read-only) | `./scripts/preflight.sh` (Docker 24+, Compose 2.20+, RAM, disk for Docker data and images, bash 4+, openssl, curl; exit 1 on a failure, warnings only print) |
 | Start all (or a subset) | `./start.sh` · `./start.sh n8n vaultwarden` |
 | Stop (keep data) | `./stop.sh` · `./stop.sh --down` (remove containers, keep volumes) |
 | Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates) |
@@ -325,7 +335,8 @@ Highlights (full checklist in [`docs/security.md`](docs/security.md)):
 
 ## Next steps
 
-1. Run `./scripts/generate-secrets.sh` and `./start.sh`.
+1. Run `./scripts/preflight.sh` until it passes, then
+   `./scripts/generate-secrets.sh` and `./start.sh`.
 2. Create your account in each service and lock down signups.
 3. Save every service's admin credentials into **Vaultwarden**.
 4. Point a model provider at **Open WebUI** (Ollama or an OpenAI-compatible API).

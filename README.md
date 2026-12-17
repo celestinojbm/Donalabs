@@ -127,6 +127,7 @@ donalabs/
 | Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates) |
 | Back up | `./backup.sh` · `--consistent` (brief downtime, crash-consistent) · `--allow-partial` (subset of the stack) |
 | Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) |
+| Seal a backup for off-host storage | `./scripts/backup-seal.sh keygen` (once: passphrase file) · `seal backups/<timestamp>` · `seal --latest` (newest complete one) · `verify FILE` · `unseal FILE` (back into `backups/`, ready for `restore.sh`) |
 | Health check | `./scripts/health.sh` |
 | Reverse proxy (HTTPS) | `./scripts/proxy.sh check` (checks the `CADDY_*` domains, bind address, email and public URLs in `.env`) · `up` (checks first; `--force` to skip) · `down` · `validate` |
 | Create shared network | `./scripts/init-network.sh` (also done by `start.sh`) |
@@ -225,6 +226,45 @@ Schedule it with cron:
 ```bash
 0 3 * * *  cd /path/to/donalabs && ./backup.sh >> backups/backup.log 2>&1
 ```
+
+### Off-host copies (encrypted)
+
+A backup on the same disk as the stack dies with that disk, and it holds
+`env.backup` with **every** key of the platform in clear. To keep a copy
+elsewhere, seal it first: `./scripts/backup-seal.sh` turns a backup folder into
+one encrypted file you can copy anywhere.
+
+```bash
+./scripts/backup-seal.sh keygen                    # once: secrets/backup-passphrase (0600)
+./scripts/backup-seal.sh seal --latest             # -> backups/<timestamp>.tar.gz.gpg
+./scripts/backup-seal.sh verify backups/<timestamp>.tar.gz.gpg
+# on the new host, after copying the file and the passphrase back:
+./scripts/backup-seal.sh unseal <timestamp>.tar.gz.gpg   # -> backups/<timestamp>/
+./scripts/restore.sh backups/<timestamp>
+```
+
+- **Encryption:** GnuPG symmetric (AES-256, SHA-512 iterated-and-salted key
+  derivation, integrity check), so a sealed file opens with plain
+  `gpg -d FILE | tar -xz` on any host, even without this repository. Needs `gpg`
+  (`apt install gnupg`). It runs in a throwaway GnuPG home: your keyring and
+  agent are not touched, and the passphrase never appears on a command line.
+- **Passphrase:** the first line of `BACKUP_PASSPHRASE_FILE` (environment or
+  `.env`; default `secrets/backup-passphrase`, git-ignored). `keygen` never
+  overwrites it. **Keep a copy of it off this host** (your own password
+  manager): Vaultwarden is inside the backup, so it cannot be the only place.
+  Lose the passphrase and the sealed copies are unreadable.
+- **Checked both ways:** `seal` refuses an incomplete backup (unless
+  `--allow-incomplete`), writes to a temporary name, then decrypts the result
+  again and compares its file list with the folder before renaming it; it prints
+  the file's sha256 to compare after the copy. `unseal` decrypts into a
+  temporary folder and refuses links, absolute paths, `..`, more than one
+  top-level folder or a missing `MANIFEST.txt` before anything reaches
+  `backups/`; it never overwrites a folder. A wrong passphrase, a truncated or a
+  tampered file exits 1 and writes nothing.
+- **Not pruned:** `backup.sh` retention only counts folders, so sealed files in
+  `backups/` stay until you move or delete them. Copying them off-host
+  (`rsync`, `rclone`, a USB disk) is up to you; with cron, for example:
+  `./backup.sh && ./scripts/backup-seal.sh seal --latest && rclone move backups/ remote:donalabs --include '*.gpg'`.
 
 ---
 

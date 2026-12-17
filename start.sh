@@ -5,13 +5,16 @@
 #   ./start.sh                 start every service
 #   ./start.sh n8n vaultwarden start only the named services (+ dependencies)
 #
-# Creates the shared network and verifies .env exists first.
+# Creates the shared network and verifies .env exists first. Refuses to start
+# while .env still holds a GENERATE placeholder (copied from .env.example
+# instead of made by ./scripts/generate-secrets.sh).
 # =============================================================================
 set -euo pipefail
 . "$(dirname "$0")/scripts/lib.sh"
 
 require_docker
 require_env
+require_generated_secrets
 ensure_network
 
 if [ "$#" -gt 0 ]; then

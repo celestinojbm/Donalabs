@@ -105,6 +105,37 @@ env_get() {
   return "$found"
 }
 
+# Keys of env FILE whose value is still the literal GENERATE placeholder of
+# .env.example, parsed as load_env does (quotes, CRLF, `export`, inline comment;
+# last assignment wins), one per line. Prints only key names, never a value.
+env_placeholder_keys() {
+  local file="$1" line
+  local -A last=()
+  local -a order=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    env_parse_line "$line" || continue
+    [ -n "${last[$ENV_LINE_KEY]+x}" ] || order+=("$ENV_LINE_KEY")
+    last[$ENV_LINE_KEY]="$ENV_LINE_VAL"
+  done < "$file"
+  for line in "${order[@]+"${order[@]}"}"; do
+    [ "${last[$line]}" != "GENERATE" ] || printf '%s\n' "$line"
+  done
+}
+
+# Refuse to start anything with placeholder secrets: a .env copied by hand from
+# .env.example (instead of generated) would run every database, the Vaultwarden
+# admin panel and the encryption keys with the password "GENERATE".
+require_generated_secrets() {
+  require_env
+  local keys
+  keys="$(env_placeholder_keys "$ENV_FILE")"
+  [ -n "$keys" ] || return 0
+  err ".env still holds placeholder secrets (value GENERATE) for:"
+  sed 's/^/    /' <<<"$keys" >&2   # key names only, never a value
+  err "run ./scripts/generate-secrets.sh: it fills only those and keeps every other value"
+  exit 1
+}
+
 # --- shared network ----------------------------------------------------------
 # EDGE_NETWORK from .env, or the default when it is unset, empty or there is no
 # .env yet. Parsed like Compose does: a CRLF .env must not yield "name\r".

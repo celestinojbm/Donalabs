@@ -14,6 +14,7 @@ set -euo pipefail
 
 require_docker
 require_env
+require_generated_secrets
 ensure_network
 
 DO_BACKUP=1

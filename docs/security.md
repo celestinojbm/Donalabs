@@ -13,6 +13,11 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   truncate existing keys. If any `GENERATE` would survive (a key with no
   generator, or a line like `KEY = GENERATE`), it exits with an error and leaves
   `.env` untouched. CRLF endings and `export KEY=` lines are understood.
+- **Placeholders never start.** `./start.sh` and `./update.sh` refuse a `.env`
+  that still holds a literal `GENERATE` (e.g. one copied by hand from
+  `.env.example`), naming only the keys, so no database, admin panel or
+  encryption key runs with the password "GENERATE". Run
+  `./scripts/generate-secrets.sh` to fill them.
 - **Vaultwarden is the source of truth for credentials.** After first-run, store
   every service's admin login and API keys in Vaultwarden. Don't scatter secrets
   across notes and shell history.

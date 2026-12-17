@@ -122,8 +122,8 @@ donalabs/
 | Task | Command |
 |---|---|
 | Check the host (read-only) | `./scripts/preflight.sh` (Docker 24+, Compose 2.20+, RAM, disk for Docker data and images, bash 4+, openssl, curl; exit 1 on a failure, warnings only print) |
-| Start all (or a subset) | `./start.sh` · `./start.sh n8n vaultwarden` |
-| Stop (keep data) | `./stop.sh` · `./stop.sh --down` (remove containers, keep volumes) |
+| Start all (or a subset) | `./start.sh` · `./start.sh n8n vaultwarden` (refuses a `.env` that still holds a `GENERATE` placeholder; `update.sh` too) |
+| Stop (keep data) | `./stop.sh` · `./stop.sh --down` (remove containers, keep volumes; refuses `-v`/`--volumes`) |
 | Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates) |
 | Back up | `./backup.sh` · `--consistent` (brief downtime, crash-consistent) · `--allow-partial` (subset of the stack) |
 | Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) |

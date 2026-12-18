@@ -4,8 +4,10 @@
 #
 #   1. keygen: a 0600 random passphrase file, never overwritten;
 #   2. seal: encrypted (no plaintext inside), 0600, refuses incomplete backups,
-#      existing outputs, links, an output inside the backup; --latest skips
-#      incomplete backups; nothing left behind on failure;
+#      existing outputs, symlinks, hard links, an output inside the backup
+#      (also through '..' or a symlink); the read-back writes no plaintext next
+#      to the output and fails on a gpg failure; --latest skips incomplete
+#      backups; nothing left behind on failure;
 #   3. the passphrase file: missing, empty, CRLF, readable by others, taken
 #      from the environment or from .env;
 #   4. verify / unseal: byte-identical round trip (hidden files, empty folders,
@@ -13,14 +15,15 @@
 #      overwriting, nothing written on failure;
 #   5. hostile sealed files (link, '..', absolute path, two top-level folders,
 #      no MANIFEST.txt) are refused and nothing escapes the destination;
+#      setuid/setgid bits are cleared;
 #   6. a sealed file opens with plain `gpg`, without this repository;
 #   7. no temporary gpg home or gpg-agent is left behind;
 #   8. usage errors exit 2;
 #   9. the whole path: backup.sh -> seal -> original deleted -> unseal ->
 #      restore.sh brings the data back (tests/fakes/docker, no daemon).
 #
-# Needs gpg (GnuPG 2.2+), as the script does. CI=true makes a missing gpg a
-# failure, not a skip.
+# Needs gpg (GnuPG 2.2.7+, for --no-symkey-cache), as the script does.
+# CI=true makes a missing gpg a failure, not a skip.
 #
 #   bash tests/backup-seal.test.sh
 set -euo pipefail
@@ -144,6 +147,32 @@ eq "seal --out into a missing folder exits 1" 1 "$RC"
 run seal backups/20261201-030000 --out "$BK/inside.gpg"
 eq "seal refuses an output inside the backup" 1 "$RC"
 check "  ...and writes nothing there" test ! -e "$BK/inside.gpg"
+LIST_BK="$(cd "$BK" && find . | sort)"
+run seal backups/20261201-030000 --out backups/../backups/20261201-030000/dotdot.gpg
+eq "seal refuses an output inside the backup reached through '..'" 1 "$RC"
+check "  ...saying why" grep -q 'cannot be inside the backup' <<< "$OUT"
+ln -s "$BK" "$SB/alias"
+run seal backups/20261201-030000 --out alias/via-link.gpg
+eq "seal refuses an output inside the backup reached through a symlink" 1 "$RC"
+check "  ...saying why" grep -q 'cannot be inside the backup' <<< "$OUT"
+rm -f "$SB/alias"
+eq "  ...and the backup folder is untouched" "$LIST_BK" "$(cd "$BK" && find . | sort)"
+
+# The read-back streams into tar -t: while it runs, the output folder holds only
+# the encrypted temporary file, never a plaintext copy (it may be the off-host
+# disk). A tar shim lists the output folder when tar reads the archive back.
+mkdir "$SB/usb"
+REAL_TAR="$(command -v tar)"
+printf '%s\n' '#!/usr/bin/env bash' \
+  "case \" \$* \" in *\" -tzf - \"*) ls -A '$SB/usb' > '$SB/usb-during-check' ;; esac" \
+  "exec '$REAL_TAR' \"\$@\"" > "$SB/bin/tar"
+chmod +x "$SB/bin/tar"
+set +e; OUT="$(cd "$SB" && PATH="$SB/bin:$PATH" ./scripts/backup-seal.sh seal backups/20261201-030000 --out "$SB/usb/x.gpg" 2>&1)"; RC=$?; set -e
+rm -f "$SB/bin/tar"
+eq "seal --out to another disk exits 0" 0 "$RC"
+check "  ...the read-back ran" test -f "$SB/usb-during-check"
+check "  ...and only the encrypted temporary file was there meanwhile" grep -qx 'x\.gpg\.tmp\.[A-Za-z0-9]*' "$SB/usb-during-check"
+eq "  ...nothing else" 1 "$(wc -l < "$SB/usb-during-check" | tr -d ' ')"
 
 # incomplete / not a backup
 INC="$SB/backups/20261202-030000"
@@ -172,6 +201,14 @@ eq "seal refuses a backup holding a link" 1 "$RC"
 check "  ...and writes nothing" test ! -e "$LNK.tar.gz.gpg"
 rm -rf "$LNK"
 
+HL="$SB/backups/20261204-030000"
+mkdir -p "$HL"; printf 'STATUS: COMPLETE\n' > "$HL/MANIFEST.txt"; printf 'x\n' > "$HL/a"; ln "$HL/a" "$HL/b"
+run seal backups/20261204-030000
+eq "seal refuses a backup holding a hard link (unseal would refuse it)" 1 "$RC"
+check "  ...naming it" grep -q 'hard link' <<< "$OUT"
+check "  ...and writes nothing" test ! -e "$HL.tar.gz.gpg"
+rm -rf "$HL"
+
 # The read-back check: a tar that silently leaves a file out (fault injected
 # with a tar shim in the sandbox's bin/) must fail the seal, not leave a short copy.
 REAL_TAR="$(command -v tar)"
@@ -184,6 +221,28 @@ eq "seal fails if the sealed copy misses a file" 1 "$RC"
 check "  ...says the copy does not match" grep -q 'does not hold exactly the files' <<< "$OUT"
 check "  ...and writes nothing" test ! -e "$SB/short.gpg"
 rm -f "$SB/bin/tar"
+
+# The read-back must fail on a gpg failure even after gpg wrote the plaintext
+# (what a failed integrity check looks like): a gpg shim that decrypts, then
+# exits 2.
+REAL_GPG="$(command -v gpg)"
+printf '%s\n' '#!/usr/bin/env bash' \
+  "case \" \$* \" in *\" --decrypt \"*) '$REAL_GPG' \"\$@\"; exit 2 ;; esac" \
+  "exec '$REAL_GPG' \"\$@\"" > "$SB/bin/gpg"
+chmod +x "$SB/bin/gpg"
+set +e; OUT="$(cd "$SB" && PATH="$SB/bin:$PATH" ./scripts/backup-seal.sh seal backups/20261201-030000 --out "$SB/badmdc.gpg" 2>&1)"; RC=$?; set -e
+rm -f "$SB/bin/gpg"
+eq "seal fails if gpg fails reading the copy back" 1 "$RC"
+check "  ...says it does not decrypt" grep -q 'does not decrypt' <<< "$OUT"
+check "  ...and writes nothing" test ! -e "$SB/badmdc.gpg"
+
+# A backup folder given through a symlink is sealed as the real folder.
+ln -s "$BK" "$SB/latest-link"
+run seal latest-link --out "$SB/via-link.gpg"
+eq "seal through a symlink to the backup folder exits 0" 0 "$RC"
+run verify "$SB/via-link.gpg"
+check "  ...and holds the real folder" grep -q 'backup 20261201-030000' <<< "$OUT"
+rm -f "$SB/latest-link"
 
 # --latest: the newest COMPLETE folder, by mtime like backup.sh retention.
 touch -d '2020-01-01' "$SB/backups/nomanifest"
@@ -329,6 +388,17 @@ hostile no-manifest
 run verify "$SB/evil/no-manifest.gpg"
 eq "hostile (no-manifest): verify exits 1" 1 "$RC"
 check "  ...saying it is not a DonaLabs backup" grep -q 'not a DonaLabs backup' <<< "$OUT"
+
+# setuid/setgid bits: unsealed (the archive is otherwise fine) but stripped, so
+# a crafted file cannot drop a setuid program when unseal runs as root.
+mkdir -p "$H/su/ok/g"; cp "$H/ok/MANIFEST.txt" "$H/su/ok/"
+printf '#!/bin/sh\n' > "$H/su/ok/prog"; chmod 6755 "$H/su/ok/prog"; chmod 2755 "$H/su/ok/g"
+seal_raw "$H/su" "$SB/evil/setuid.gpg" ok
+mkdir "$SB/dest-setuid"
+run unseal "$SB/evil/setuid.gpg" --into "$SB/dest-setuid"
+eq "setuid member: unseal exits 0" 0 "$RC"
+eq "  ...the file has no setuid/setgid bit" 755 "$(mode "$SB/dest-setuid/ok/prog")"
+eq "  ...nor the folder a setgid bit" 755 "$(mode "$SB/dest-setuid/ok/g")"
 
 printf 'x\n' > "$H/loose"
 seal_raw "$H" "$SB/evil/loose-file.gpg" loose

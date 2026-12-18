@@ -100,7 +100,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 gpg_init() {
-  command -v gpg >/dev/null 2>&1 || { err "gpg (GnuPG 2.2+) is required: apt install gnupg"; exit 1; }
+  command -v gpg >/dev/null 2>&1 || { err "gpg (GnuPG 2.2.7+) is required: apt install gnupg"; exit 1; }
   local base="${TMPDIR:-/tmp}"
   # If gpg starts gpg-agent (GnuPG 2.4 does not for this loopback, no-cache
   # use; other versions may), its sockets go in the home folder when
@@ -166,7 +166,6 @@ check_listing() {
 
 # file_list DIR_PARENT NAME: sorted list of NAME's entries as tar names them.
 file_list() { ( cd "$1" && find "$2" -print | LC_ALL=C sort ); }
-tar_list() { tar -tzf "$1" | sed 's:/$::' | LC_ALL=C sort; }
 
 # --- commands -------------------------------------------------------------------
 cmd_keygen() {
@@ -214,7 +213,9 @@ cmd_seal() {
   fi
   [ -n "$src" ] || die_usage "seal needs a backup folder (or --latest)"
   [ -d "$src" ] || { err "not a folder: $src"; exit 1; }
-  src="$(cd "$src" && pwd)"
+  # Physical path (-P): the "output inside the backup" check below compares
+  # paths, so neither may go through a symlink or '..'.
+  src="$(cd "$src" && pwd -P)"
   local name parent
   name="$(basename "$src")"; parent="$(dirname "$src")"
   [[ "$name" =~ $NAME_RE ]] || { err "unexpected backup folder name: $name"; exit 1; }
@@ -228,15 +229,17 @@ cmd_seal() {
       exit 1
     fi
   fi
-  # Something inside that tar cannot store as-is would make the copy differ.
-  if [ -n "$(find "$src" ! -type f ! -type d -print -quit)" ]; then
-    err "$src holds something other than files and folders (a link?); backup.sh never writes one"
+  # Something tar cannot store as a plain file or folder: a symlink, a special
+  # file, or a file with several hard links (tar stores the second one as a
+  # link, which unseal refuses). backup.sh never writes any of them.
+  if [ -n "$(find "$src" \( \( ! -type f ! -type d \) -o \( -type f -links +1 \) \) -print -quit)" ]; then
+    err "$src holds something other than plain files and folders (a symlink, a hard link?); backup.sh never writes one"
     exit 1
   fi
 
   out="${out:-${parent}/${name}${SUFFIX}}"
-  case "$out" in /*) ;; *) out="$(pwd)/$out" ;; esac
   [ -d "$(dirname "$out")" ] || { err "output folder does not exist: $(dirname "$out")"; exit 1; }
+  out="$(cd "$(dirname "$out")" && pwd -P)/$(basename "$out")"
   case "$out/" in "$src"/*) err "the output cannot be inside the backup it seals: $out"; exit 1 ;; esac
   [ ! -e "$out" ] || { err "already exists, not overwriting: $out"; exit 1; }
 
@@ -255,18 +258,24 @@ cmd_seal() {
     exit 1
   fi
 
-  # Read it back: the passphrase opens it and it holds exactly the folder.
-  local plain; plain="$(umask 077 && mktemp "$out.check.XXXXXX")"
-  TMP_PATHS+=("$plain")
-  decrypt_to "$tmp" "$pf" "$plain" || { err "the sealed copy does not decrypt; nothing written"; exit 1; }
-  if [ "$(check_listing "$plain")" != "$name" ] \
-     || ! diff <(file_list "$parent" "$name") <(tar_list "$plain") >/dev/null; then
+  # Read it back: the passphrase opens it and it holds exactly the folder. It is
+  # streamed into `tar -t`, so no plaintext is written next to the output (which
+  # may be the off-host disk). pipefail: a gpg failure (bad MDC) fails the step.
+  local listing
+  if ! listing="$(gpg_q "$pf" --decrypt "$tmp" 2>"$GPG_HOME/decrypt.err" \
+                  | tar -tzf - | sed 's:/$::' | LC_ALL=C sort)"; then
+    err "the sealed copy does not decrypt; nothing written"
+    sed 's/^/    /' "$GPG_HOME/decrypt.err" >&2 || true
+    exit 1
+  fi
+  if [ "$listing" != "$(file_list "$parent" "$name")" ]; then
     err "the sealed copy does not hold exactly the files of $name; nothing written"
     exit 1
   fi
-  rm -f "$plain"
 
   chmod 600 "$tmp"
+  # Checked again right before the rename: sealing can take minutes.
+  [ ! -e "$out" ] || { err "already exists, not overwriting: $out"; exit 1; }
   mv "$tmp" "$out"
   local sum=""
   if command -v sha256sum >/dev/null 2>&1; then sum="$(sha256sum "$out" | cut -d' ' -f1)"
@@ -333,6 +342,9 @@ cmd_unseal() {
   tar -xzf "$work/plain.tar.gz" -C "$work/x" --no-same-owner \
     || { err "extracting failed; nothing written"; exit 1; }
   [ -f "$work/x/$name/MANIFEST.txt" ] || { err "extracted backup has no MANIFEST.txt; nothing written"; exit 1; }
+  # As root, tar keeps setuid/setgid bits; a backup never needs them, and a
+  # crafted file would otherwise drop a setuid-root program on this host.
+  chmod -R ug-s "$work/x/$name"
   chmod 700 "$work/x/$name"
   [ ! -e "$into/$name" ] || { err "already exists, not overwriting: $into/$name"; exit 1; }
   mv "$work/x/$name" "$into/$name"

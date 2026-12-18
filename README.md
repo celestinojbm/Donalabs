@@ -255,12 +255,15 @@ one encrypted file you can copy anywhere.
   Lose the passphrase and the sealed copies are unreadable.
 - **Checked both ways:** `seal` refuses an incomplete backup (unless
   `--allow-incomplete`), writes to a temporary name, then decrypts the result
-  again and compares its file list with the folder before renaming it; it prints
-  the file's sha256 to compare after the copy. `unseal` decrypts into a
-  temporary folder and refuses links, absolute paths, `..`, more than one
+  again (streamed: no plaintext is written next to the output, which may be the
+  off-host disk) and compares its file list with the folder before renaming it;
+  it prints the file's sha256 to compare after the copy. `unseal` decrypts into
+  a temporary folder and refuses links, absolute paths, `..`, more than one
   top-level folder or a missing `MANIFEST.txt` before anything reaches
-  `backups/`; it never overwrites a folder. A wrong passphrase, a truncated or a
-  tampered file exits 1 and writes nothing.
+  `backups/`, and clears any setuid/setgid bit; it never overwrites a folder. A
+  wrong passphrase, a truncated or a tampered file exits 1 and writes nothing.
+  `verify` decrypts into a temporary folder under `TMPDIR`, so it needs free
+  space there for the whole backup.
 - **Not pruned:** `backup.sh` retention only counts folders, so sealed files in
   `backups/` stay until you move or delete them. Copying them off-host
   (`rsync`, `rclone`, a USB disk) is up to you; with cron, for example:

@@ -14,7 +14,11 @@
 # wildcard), the same domain for two services, a malformed CADDY_ACME_EMAIL, and,
 # for each service on a public domain, a public-URL setting (VW_DOMAIN,
 # CALCOM_WEBAPP_URL, PLAUSIBLE_BASE_URL, PENPOT_PUBLIC_URI, N8N_WEBHOOK_URL,
-# N8N_HOSTNAME) that does not point at https://<that domain>. Domains under
+# N8N_HOSTNAME) that does not point at https://<that domain>, and session
+# cookies or URLs still set up for plain HTTP: for a public n8n,
+# N8N_PROTOCOL other than https or N8N_SECURE_COOKIE other than true; for a
+# public Penpot, `disable-secure-session-cookies` in PENPOT_FLAGS (it also warns
+# about `disable-email-verification`). Domains under
 # .localhost and 127.x addresses are local (this host only): Caddy uses its
 # internal CA for them and their URLs are not checked; any other name or IP is
 # reachable from the network. It also refuses a CADDY_BIND_ADDR (the interface
@@ -70,6 +74,20 @@ is_local_host() {
 
 PROXY_ERRORS=0
 proxy_problem() { PROXY_ERRORS=$((PROXY_ERRORS + 1)); err "$*"; }
+
+# PENPOT_FLAGS default in services/penpot/docker-compose.yml (`:-`), so an unset
+# or empty value is checked as what the containers would actually get.
+PENPOT_DEFAULT_FLAGS="enable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies enable-prepl-server enable-mcp"
+
+# has_flag FLAG LIST: FLAG is one of the words of LIST, separated by whitespace
+# or commas, as Penpot's backend splits PENPOT_FLAGS (`[\s,]+`).
+# `read -ra` splits without globbing, so a `*` in the value stays literal.
+has_flag() {
+  local w words=()
+  IFS=$' \t\n,' read -ra words <<<"$2" || true
+  for w in "${words[@]+"${words[@]}"}"; do [ "$w" = "$1" ] && return 0; done
+  return 1
+}
 
 # url_points_at KEY DEFAULT DOMAIN [SUFFIX]: KEY must be https://DOMAIN[SUFFIX]
 # (a trailing slash is tolerated unless SUFFIX gives one).
@@ -139,12 +157,27 @@ proxy_check() {
   d="${domain_of[CADDY_PENPOT_DOMAIN]}"
   if is_hostname "$d" && ! is_local_host "$d"; then
     url_points_at PENPOT_PUBLIC_URI "http://localhost:9001" "$d"
+    # Penpot marks its session cookie Secure unless this flag says otherwise:
+    # with it, the login cookie would also travel over plain http.
+    val="$(setting PENPOT_FLAGS "$PENPOT_DEFAULT_FLAGS")"
+    if has_flag disable-secure-session-cookies "$val"; then
+      proxy_problem "PENPOT_FLAGS has disable-secure-session-cookies but its domain is public: remove it (the session cookie must be Secure over HTTPS)"
+    fi
+    if has_flag disable-email-verification "$val"; then
+      warn "PENPOT_FLAGS has disable-email-verification: on $d anyone who can register uses any address unchecked; remove it once PENPOT_SMTP_* sends mail (services/penpot/README.md)"
+    fi
   fi
   d="${domain_of[CADDY_N8N_DOMAIN]}"
   if is_hostname "$d" && ! is_local_host "$d"; then
     url_points_at N8N_WEBHOOK_URL "http://localhost:5678/" "$d" "/"
     val="$(setting N8N_HOSTNAME localhost)"
     [ "${val,,}" = "${d,,}" ] || proxy_problem "N8N_HOSTNAME is '$val' but its domain is public: set N8N_HOSTNAME=$d"
+    # n8n builds its editor and OAuth callback URLs from N8N_PROTOCOL, and only
+    # marks the auth cookie Secure with N8N_SECURE_COOKIE=true (exact values).
+    val="$(setting N8N_PROTOCOL http)"
+    [ "$val" = https ] || proxy_problem "N8N_PROTOCOL is '$val' but its domain is public: set N8N_PROTOCOL=https"
+    val="$(setting N8N_SECURE_COOKIE false)"
+    [ "$val" = true ] || proxy_problem "N8N_SECURE_COOKIE is '$val' but its domain is public: set N8N_SECURE_COOKIE=true (the auth cookie must be Secure over HTTPS)"
   fi
 
   # Where Caddy listens must match the domains (see the header).

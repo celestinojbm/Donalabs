@@ -79,11 +79,12 @@ proxy_problem() { PROXY_ERRORS=$((PROXY_ERRORS + 1)); err "$*"; }
 # or empty value is checked as what the containers would actually get.
 PENPOT_DEFAULT_FLAGS="enable-registration enable-login-with-password disable-email-verification disable-secure-session-cookies enable-prepl-server enable-mcp"
 
-# has_flag FLAG LIST: FLAG is one of the whitespace-separated words of LIST.
+# has_flag FLAG LIST: FLAG is one of the words of LIST, separated by whitespace
+# or commas, as Penpot's backend splits PENPOT_FLAGS (`[\s,]+`).
 # `read -ra` splits without globbing, so a `*` in the value stays literal.
 has_flag() {
   local w words=()
-  read -ra words <<<"$2" || true
+  IFS=$' \t\n,' read -ra words <<<"$2" || true
   for w in "${words[@]+"${words[@]}"}"; do [ "$w" = "$1" ] && return 0; done
   return 1
 }

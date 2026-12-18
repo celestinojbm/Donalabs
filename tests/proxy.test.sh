@@ -9,7 +9,8 @@
 #     service: N8N_PROTOCOL other than https, N8N_SECURE_COOKIE other than
 #     true, PENPOT_FLAGS with disable-secure-session-cookies (unset or empty
 #     counts as the compose default, which has it); disable-email-verification
-#     only warns; flags are whole words, never globbed;
+#     only warns; flags are whole words (split on whitespace or commas, as
+#     Penpot does), never globbed;
 #   * CADDY_BIND_ADDR matches the domains: loopback with a public domain and a
 #     network-facing bind with only local domains (which would publish them)
 #     are refused, a mix warns; the compose file binds Caddy to it, 127.0.0.1
@@ -248,6 +249,8 @@ penpot_refused "with disable-secure-session-cookies" "enable-login-with-password
 penpot_refused "with both enable- and disable-secure-session-cookies" \
   "enable-secure-session-cookies enable-login-with-password disable-secure-session-cookies"
 penpot_refused "separated by tabs and extra spaces" $'enable-login-with-password\t  disable-secure-session-cookies  '
+penpot_refused "separated by commas (Penpot splits on [\\s,]+)" "enable-login-with-password,disable-secure-session-cookies"
+penpot_refused "separated by comma and space" "enable-login-with-password, disable-secure-session-cookies,enable-mcp"
 penpot_refused "empty (compose default has the flag)" ""
 
 new_sandbox; public_env; sed -i '/^PENPOT_FLAGS=/d' "$SB/.env"

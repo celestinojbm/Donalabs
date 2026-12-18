@@ -5,6 +5,11 @@
 #     a domain shared by two services, a bad or reserved email, public-URL
 #     settings that do not point at https://<domain>); local domains
 #     (*.localhost, 127.x) never need matching URLs, a LAN or public IP does;
+#   * session cookies and URLs left on plain HTTP are refused for a public
+#     service: N8N_PROTOCOL other than https, N8N_SECURE_COOKIE other than
+#     true, PENPOT_FLAGS with disable-secure-session-cookies (unset or empty
+#     counts as the compose default, which has it); disable-email-verification
+#     only warns; flags are whole words, never globbed;
 #   * CADDY_BIND_ADDR matches the domains: loopback with a public domain and a
 #     network-facing bind with only local domains (which would publish them)
 #     are refused, a mix warns; the compose file binds Caddy to it, 127.0.0.1
@@ -84,6 +89,9 @@ public_env() {
   env_set PENPOT_PUBLIC_URI "https://design.$d"
   env_set N8N_WEBHOOK_URL "https://n8n.$d/"
   env_set N8N_HOSTNAME "n8n.$d"
+  env_set N8N_PROTOCOL https
+  env_set N8N_SECURE_COOKIE true
+  env_set PENPOT_FLAGS "enable-registration enable-login-with-password enable-prepl-server enable-mcp"
 }
 
 # px <args...>: run proxy.sh with a clean environment for the settings it reads.
@@ -96,6 +104,7 @@ px() {
       -u CADDY_IMAGE_TAG -u VW_DOMAIN -u CALCOM_WEBAPP_URL -u PLAUSIBLE_BASE_URL \
       -u PENPOT_PUBLIC_URI -u N8N_WEBHOOK_URL -u N8N_HOSTNAME -u BIND_ADDR -u EDGE_NETWORK \
       -u CADDY_BIND_ADDR -u CADDY_ACME_EMAIL_DIRECTIVE \
+      -u N8N_PROTOCOL -u N8N_SECURE_COOKIE -u PENPOT_FLAGS \
       PATH="$SB/bin:$PATH" FAKE_CALLS="$SB/calls" "${PX_ENV[@]+"${PX_ENV[@]}"}" \
       "$SB/scripts/proxy.sh" "$@" 2>&1)"
   RC=$?
@@ -120,6 +129,7 @@ px check
 check "a coherent public setup passes" [ "$RC" -eq 0 ]
 check "public setup reminds about DNS and ports" has "open ports 80/443"
 check "public Cal.com warns about the image rebuild" has "NEXT_PUBLIC_WEBAPP_URL=https://cal.donalabs.dev"
+check "no email-verification warning without the flag" not has "disable-email-verification"
 check "no email warning when the email is set" not has "CADDY_ACME_EMAIL is empty"
 
 new_sandbox; public_env
@@ -203,6 +213,102 @@ px check
 check "mixed local/public: only public services need matching URLs" [ "$RC" -eq 0 ]
 check "  but warns that the local names are reachable from the network" \
   has "the local domains vault.localhost cal.localhost design.localhost n8n.localhost ai.localhost are reachable from the network"
+
+# --- check: session cookies and protocol on public domains -------------------
+mismatch N8N_PROTOCOL "http" "https"
+mismatch N8N_PROTOCOL "HTTPS" "https"
+mismatch N8N_SECURE_COOKIE "false" "true"
+mismatch N8N_SECURE_COOKIE "TRUE" "true"
+mismatch N8N_SECURE_COOKIE "yes" "true"
+mismatch N8N_SECURE_COOKIE "" "true"
+
+for k in N8N_PROTOCOL N8N_SECURE_COOKIE; do
+  new_sandbox; public_env; sed -i "/^$k=/d" "$SB/.env"
+  px check
+  check "unset $k counts as its compose default (refused)" [ "$RC" -eq 1 ]
+  check "  names it" has "$k is '"
+done
+
+new_sandbox; public_env; env_set N8N_SECURE_COOKIE false
+PX_ENV=(N8N_SECURE_COOKIE=true)
+px check
+check "N8N_SECURE_COOKIE from the shell environment overrides .env" [ "$RC" -eq 0 ]
+new_sandbox; public_env
+PX_ENV=(N8N_SECURE_COOKIE=false)
+px check
+check "N8N_SECURE_COOKIE=false in the shell environment is refused" [ "$RC" -eq 1 ]
+
+penpot_refused() { # LABEL FLAGS
+  new_sandbox; public_env; env_set PENPOT_FLAGS "$2"
+  px check
+  check "refuses PENPOT_FLAGS $1 on a public domain" [ "$RC" -eq 1 ]
+  check "  says to remove disable-secure-session-cookies" has "PENPOT_FLAGS has disable-secure-session-cookies but its domain is public"
+}
+penpot_refused "with disable-secure-session-cookies" "enable-login-with-password disable-secure-session-cookies"
+penpot_refused "with both enable- and disable-secure-session-cookies" \
+  "enable-secure-session-cookies enable-login-with-password disable-secure-session-cookies"
+penpot_refused "separated by tabs and extra spaces" $'enable-login-with-password\t  disable-secure-session-cookies  '
+penpot_refused "empty (compose default has the flag)" ""
+
+new_sandbox; public_env; sed -i '/^PENPOT_FLAGS=/d' "$SB/.env"
+px check
+check "unset PENPOT_FLAGS counts as the compose default (refused)" [ "$RC" -eq 1 ]
+check "  and warns about its disable-email-verification" has "PENPOT_FLAGS has disable-email-verification: on design.donalabs.dev"
+
+new_sandbox; public_env; env_set PENPOT_FLAGS "enable-login-with-password disable-secure-session-cookies-x xdisable-secure-session-cookies"
+px check
+check "PENPOT_FLAGS: only the whole word counts" [ "$RC" -eq 0 ]
+
+# A glob in the value must not be expanded against the current directory.
+new_sandbox; public_env; env_set PENPOT_FLAGS "enable-login-with-password *"
+mkdir "$SB/globdir"; : > "$SB/globdir/disable-secure-session-cookies"
+pushd "$SB/globdir" >/dev/null
+px check
+popd >/dev/null
+check "PENPOT_FLAGS '*' is not globbed into file names" [ "$RC" -eq 0 ]
+
+new_sandbox; public_env; env_set PENPOT_FLAGS "enable-login-with-password disable-email-verification"
+px check
+check "disable-email-verification on a public domain still passes" [ "$RC" -eq 0 ]
+check "  but warns and points at SMTP" has "remove it once PENPOT_SMTP_* sends mail"
+
+# Only public services are checked: local domains keep their HTTP-friendly
+# defaults (they are reached over http://localhost too).
+new_sandbox
+env_set N8N_PROTOCOL http; env_set N8N_SECURE_COOKIE false
+env_set PENPOT_FLAGS "enable-login-with-password disable-email-verification disable-secure-session-cookies"
+px check
+check "local n8n/Penpot domains with HTTP cookie settings pass" [ "$RC" -eq 0 ]
+check "  without the email-verification warning" not has "disable-email-verification"
+
+new_sandbox; env_set CADDY_BIND_ADDR 0.0.0.0
+env_set CADDY_PENPOT_DOMAIN design.donalabs.dev; env_set PENPOT_PUBLIC_URI https://design.donalabs.dev
+env_set PENPOT_FLAGS "enable-login-with-password"; env_set N8N_SECURE_COOKIE false; env_set N8N_PROTOCOL http
+px check
+check "public Penpot + local n8n: n8n cookie settings are not checked" [ "$RC" -eq 0 ]
+
+new_sandbox; env_set CADDY_BIND_ADDR 0.0.0.0
+env_set CADDY_N8N_DOMAIN n8n.donalabs.dev; env_set N8N_WEBHOOK_URL https://n8n.donalabs.dev/
+env_set N8N_HOSTNAME n8n.donalabs.dev; env_set N8N_PROTOCOL https; env_set N8N_SECURE_COOKIE true
+px check
+check "public n8n + local Penpot: Penpot's default flags are not checked" [ "$RC" -eq 0 ]
+
+new_sandbox; public_env
+env_set N8N_PROTOCOL http; env_set N8N_SECURE_COOKIE false; sed -i '/^PENPOT_FLAGS=/d' "$SB/.env"
+px check
+check "all three cookie/protocol problems are reported together" has "3 problem(s)"
+
+new_sandbox; public_env; env_set N8N_SECURE_COOKIE false
+px up
+check "up refuses a public n8n without a Secure cookie" [ "$RC" -eq 1 ]
+check "  and never calls docker" [ "$(n_calls)" -eq 0 ]
+
+# The default proxy.sh assumes for PENPOT_FLAGS is the compose default.
+# shellcheck disable=SC2016  # the literal text ${PENPOT_FLAGS:-...} is the pattern
+compose_defaults="$(sed -n 's/^ *PENPOT_FLAGS: \${PENPOT_FLAGS:-\(.*\)}$/\1/p' "$REPO/services/penpot/docker-compose.yml" | sort -u)"
+script_default="$(sed -n 's/^PENPOT_DEFAULT_FLAGS="\(.*\)"$/\1/p' "$REPO/scripts/proxy.sh")"
+same_default() { [ -n "$script_default" ] && [ "$compose_defaults" = "$script_default" ]; }
+check "PENPOT_DEFAULT_FLAGS matches the penpot compose default" same_default
 
 # --- check: email ------------------------------------------------------------
 for bad in "ops" "ops@" "@donalabs.dev" "ops@donalabs" "ops @donalabs.dev" "a@b@donalabs.dev"; do

@@ -44,8 +44,12 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   default), run `./scripts/proxy.sh check` (it refuses malformed or duplicate
   domains, public URLs still pointing at `localhost`, and a Caddy bind that does
   not match the domains, such as `0.0.0.0` with only `*.localhost` names, which
-  would publish them to anyone sending that Host; it warns if `BIND_ADDR` would
-  also expose the services over plain HTTP), then
+  would publish them to anyone sending that Host; and session cookies left for
+  plain HTTP on a public service: `N8N_PROTOCOL` other than `https`,
+  `N8N_SECURE_COOKIE` other than `true`, or `disable-secure-session-cookies` in
+  `PENPOT_FLAGS`, whose unset default has it; it warns if `BIND_ADDR` would
+  also expose the services over plain HTTP, and about Penpot's
+  `disable-email-verification`), then
   `./scripts/proxy.sh up`, and open only 80/443 on the host. Caddy terminates
   TLS and forwards to the internal ports.
 - **HTTPS is required for real Vaultwarden use** (its web vault needs a secure

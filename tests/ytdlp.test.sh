@@ -6,7 +6,9 @@
 #     then the default (bumping YTDLP_VERSION in .env must change the image the
 #     wrapper builds and runs, since that is how a yt-dlp CVE fix is picked up),
 #   * that the download directory is always mounted by absolute path,
-#   * that `help` prints the header and no code.
+#   * that `help` prints the header and no code,
+#   * that a YTDLP_VERSION older than 2026.7.4 (CVE-2026-55404), or one that
+#     cannot be compared, is refused before any docker call.
 #
 # Docker is a stub local to this test that records each call's argv (one
 # argument per line) and never runs anything.
@@ -277,6 +279,64 @@ check "missing image: build uses the .env version" has_seq "$(call_of build "")"
 check "missing image: meta stdout is only yt-dlp's (build log on stderr)" \
   test "$(cd "$SB" && env -u YTDLP_VERSION FAKE_IMAGE_MISSING=1 PATH="$SB/bin:$PATH" FAKE_CALLS="$SB/calls" \
           "$SB/services/ytdlp/ytdlp.sh" meta "$URL" 2>/dev/null)" = "yt-dlp output"
+
+# --- 6. minimum version (CVE-2026-55404 is fixed in 2026.7.4) --------------------
+# refused_case DESC VERSION SOURCE(env|shell) SUBCOMMAND: the wrapper must
+# refuse with exit 2, name the value, and never call docker (no build, no run).
+out_has_any() { local s; for s in "$@"; do out_has "$s" && return 0; done; return 1; }
+refused_case() {
+  local desc="$1" ver="$2" src="$3" sub="$4"
+  new_sandbox
+  if [ "$src" = env ]; then printf 'YTDLP_VERSION=%s\n' "$ver" > "$SB/.env"
+  else YT_ENV=(YTDLP_VERSION="$ver"); fi
+  if [ "$sub" = build ] || [ "$sub" = version ]; then yt "$sub"; else yt "$sub" "$URL"; fi
+  check "refuses $desc ($src, $sub): exit 2" test "$RC" -eq 2
+  check "refuses $desc ($src, $sub): names the value" out_has_any "YTDLP_VERSION '$ver'" "YTDLP_VERSION $ver "
+  check "refuses $desc ($src, $sub): no docker call" test "$(ncalls)" -eq 0
+}
+refused_case "the release before the fix" 2026.7.3   env   video
+refused_case "the release before the fix" 2026.7.3   shell build
+refused_case "a zero-padded old release"  2026.07.03 env   version
+refused_case "an older month"             2026.6.30  env   meta
+refused_case "an older year"              2025.12.31 shell audio
+refused_case "a pre-release of the fix"   2026.7.4.dev0 env build
+refused_case "an rc of the fix"           2026.7.4rc1 env  video
+refused_case "'latest'"                   latest     env   video
+refused_case "a year alone"               2027       env   build
+refused_case "five parts"                 2026.7.4.1.2 env build
+refused_case "a negative-looking value"   -2026.7.4  shell build
+refused_case "a shell expansion"          '$(id)'    env   version
+
+new_sandbox
+printf 'YTDLP_VERSION=2026.7.3\n' > "$SB/.env"
+yt video "$URL"
+check "old version: the minimum is named" out_has "2026.7.4"
+check "old version: the CVE is named" out_has "CVE-2026-55404"
+yt help
+check "help still works with an old version" test "$RC" -eq 0
+yt video "file:///etc/passwd"
+check "a bad URL is still reported first (exit 2, URL named)" out_has "file:///etc/passwd"
+
+# accepted_case VERSION: runs, with that exact tag (the value is not rewritten).
+accepted_case() {
+  new_sandbox
+  printf 'YTDLP_VERSION=%s\n' "$1" > "$SB/.env"
+  yt video "$URL"
+  check "accepts $1: exit 0" test "$RC" -eq 0
+  check "accepts $1: runs donalabs/ytdlp:$1" has_line "$(RUN)" "donalabs/ytdlp:$1"
+  yt build
+  check "accepts $1: builds it" has_seq "$(call_of build "")" --build-arg "YTDLP_VERSION=$1"
+}
+accepted_case 2026.7.4
+accepted_case 2026.07.04
+accepted_case 2026.7.10      # 10 > 4 numerically, not as text
+accepted_case 2026.10.1      # month 10 > 7
+accepted_case 2026.7.4.1     # a hotfix of the fixed release
+accepted_case 2027.1.1
+accepted_case 2026.08.09     # 08/09 are not read as octal
+
+# The shipped default and .env.example are accepted: section 4 already runs
+# both and checks the image they run.
 
 echo
 echo "  $PASS passed, $FAIL failed"

@@ -21,7 +21,8 @@
 #
 # Settings (shell environment first, then the repo's .env, then the default,
 # the same order Docker Compose uses):
-#   YTDLP_VERSION       Image/package version (default 2026.7.4)
+#   YTDLP_VERSION       Image/package version (default 2026.7.4). Versions
+#                       older than 2026.7.4 (CVE-2026-55404) are refused.
 #   YTDLP_DENO_VERSION  Deno version baked into the image (default 2.9.1)
 #   YTDLP_DOWNLOAD_DIR  Output directory (default: ./downloads next to this
 #                       script). Relative: to the repo root if it comes from
@@ -68,6 +69,36 @@ fi
 IMAGE="donalabs/ytdlp:${YTDLP_VERSION}"
 SUBLANGS="${YTDLP_SUBLANGS:-en.*}"
 
+# Oldest yt-dlp this wrapper will build or run: 2026.07.04 fixes CVE-2026-55404.
+# Raise it (never lower it) when a newer release fixes another advisory.
+MIN_YTDLP_VERSION="2026.7.4"
+
+# version_ge VER MIN: true if VER >= MIN, both plain release numbers (2 to 4
+# dot-separated integers, leading zeros allowed: 2026.07.04 == 2026.7.4, as pip
+# reads them). Missing parts count as 0.
+version_ge() {
+  local -a a b
+  local i x y
+  IFS=. read -ra a <<< "$1"
+  IFS=. read -ra b <<< "$2"
+  for i in 0 1 2 3; do
+    x=$((10#${a[i]:-0})); y=$((10#${b[i]:-0}))
+    [ "$x" -eq "$y" ] || { [ "$x" -gt "$y" ]; return; }
+  done
+  return 0
+}
+
+# Refuses, before any docker call, a YTDLP_VERSION older than MIN_YTDLP_VERSION
+# (e.g. an old .env pinning a vulnerable release) or one that is not a plain
+# release number and so cannot be compared ("latest", a pre-release like
+# 2026.7.4.dev0 or rc1, which pip orders BEFORE 2026.7.4, or garbage).
+require_safe_version() {
+  [[ "$YTDLP_VERSION" =~ ^[0-9]{1,9}(\.[0-9]{1,9}){1,3}$ ]] \
+    || die "YTDLP_VERSION '${YTDLP_VERSION}' is not a plain release number (like ${MIN_YTDLP_VERSION}); refusing, it cannot be checked against the minimum ${MIN_YTDLP_VERSION}"
+  version_ge "$YTDLP_VERSION" "$MIN_YTDLP_VERSION" \
+    || die "YTDLP_VERSION ${YTDLP_VERSION} is older than ${MIN_YTDLP_VERSION} (fixes CVE-2026-55404); refusing to build or run it. Set YTDLP_VERSION=${MIN_YTDLP_VERSION} or newer in .env"
+}
+
 # Only accept http(s) URLs. This also prevents a value beginning with '-' from
 # being interpreted as a yt-dlp option.
 validate_url() {
@@ -78,6 +109,7 @@ validate_url() {
 }
 
 ensure_image() {
+  require_safe_version
   if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     echo "ytdlp: image $IMAGE not found — building..." >&2
     docker build --build-arg "YTDLP_VERSION=${YTDLP_VERSION}" --build-arg "DENO_VERSION=${DENO_VERSION}" -t "$IMAGE" "$SCRIPT_DIR" >&2
@@ -167,6 +199,7 @@ case "$cmd" in
     run --version
     ;;
   build)
+    require_safe_version
     docker build --build-arg "YTDLP_VERSION=${YTDLP_VERSION}" --build-arg "DENO_VERSION=${DENO_VERSION}" -t "$IMAGE" "$SCRIPT_DIR"
     ;;
   ""|help|-h|--help)

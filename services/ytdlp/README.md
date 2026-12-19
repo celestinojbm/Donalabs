@@ -134,7 +134,7 @@ Other subcommands: `thumb` (thumbnail only), `formats` (list available formats, 
 - **URLs are validated and never shell-interpolated.** Only `http://` / `https://` URLs are accepted; `file://` and option-injection (values starting with `-`) are rejected, and URLs are passed as argv after `--`.
 - **Runs as non-root** (user `media`, uid 1000) inside the container.
 - **Cookies mounted read-only.** `YTDLP_COOKIES`, if set, is bind-mounted `:ro` at `/config/cookies.txt`.
-- **yt-dlp goes stale fast — bump `YTDLP_VERSION` regularly.** A version `>= 2026.07.04` is required to address **CVE-2026-55404**; older builds are vulnerable.
+- **yt-dlp goes stale fast — bump `YTDLP_VERSION` regularly.** A version `>= 2026.07.04` is required to address **CVE-2026-55404**; older builds are vulnerable. `ytdlp.sh` refuses (exit 2, before any `docker` call) to build or run an older `YTDLP_VERSION`, and also one it cannot compare: anything other than 2 to 4 dot-separated numbers, such as `latest` or a pre-release like `2026.7.4.dev0`/`rc1`, which pip orders before the fix. The minimum is `MIN_YTDLP_VERSION` in the script: raise it when a newer advisory lands. `docker compose build` and the direct path below do **not** check it.
 - The **direct `docker run` path (§6b) has none of the wrapper's guardrails** — only use it with trusted arguments.
 
 ## 9. Health check

@@ -70,7 +70,8 @@ IMAGE="donalabs/ytdlp:${YTDLP_VERSION}"
 SUBLANGS="${YTDLP_SUBLANGS:-en.*}"
 
 # Oldest yt-dlp this wrapper will build or run: 2026.07.04 fixes CVE-2026-55404.
-# Raise it (never lower it) when a newer release fixes another advisory.
+# Raise it (never lower it) when a newer release fixes another advisory, here
+# and in check-version.sh (the image build's copy of this rule; tests compare them).
 MIN_YTDLP_VERSION="2026.7.4"
 
 # version_ge VER MIN: true if VER >= MIN, both plain release numbers (2 to 4

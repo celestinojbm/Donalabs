@@ -104,7 +104,7 @@ curl -X POST http://n8n:5678/webhook/my-hook \
 ## 8. Security considerations
 
 - **Guard `N8N_ENCRYPTION_KEY` above all.** It encrypts every stored credential. Keep it **stable** and **backed up** — if it changes or is lost, all saved credentials become permanently unreadable. A mirror of it is persisted in the `donalabs_n8n_data` volume (`/home/node/.n8n`), so back up the key value itself separately from the volume.
-- **Public exposure needs HTTPS.** Set `N8N_SECURE_COOKIE=true` and front n8n with the Caddy reverse proxy (`CADDY_N8N_DOMAIN`) before exposing it; over plain `http://localhost` keep it `false` so you can still log in.
+- **Public exposure needs HTTPS.** Set `N8N_PROTOCOL=https` and `N8N_SECURE_COOKIE=true` and front n8n with the Caddy reverse proxy (`CADDY_N8N_DOMAIN`) before exposing it (`./scripts/proxy.sh check` refuses a public n8n domain without both); over plain `http://localhost` keep it `false` so you can still log in.
 - **Lock down registration.** The first account is the owner; do not hand out access broadly. Treat REST API keys like passwords.
 - **Code node isolation.** `N8N_RUNNERS_ENABLED=true` runs Code node logic in an isolated task runner rather than the main process — keep it enabled.
 - **Localhost binding.** The UI/API port is bound to `127.0.0.1` by default (`BIND_ADDR`); reach it from other containers over the `donalabs_edge` network, not the host port.

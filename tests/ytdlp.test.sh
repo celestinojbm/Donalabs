@@ -356,7 +356,9 @@ check "check-version.sh: executable" test -x "$CHECK"
 check "check-version.sh: parses as POSIX sh" sh -n "$CHECK"
 
 # Dockerfile: copies it and runs it on the build arg BEFORE apt-get and pip.
-line_of() { grep -n -m1 -F -- "$1" "$DOCKERFILE" | cut -d: -f1; }
+# "|| true": a missing line must reach the checks below as an empty value and
+# FAIL there by name, not abort the whole suite through set -e and pipefail.
+line_of() { grep -n -m1 -F -- "$1" "$DOCKERFILE" | cut -d: -f1 || true; }
 L_ARG="$(line_of 'ARG YTDLP_VERSION=')"
 L_COPY="$(line_of 'COPY check-version.sh ')"
 L_CHECK="$(line_of 'check-version.sh "$YTDLP_VERSION"')"

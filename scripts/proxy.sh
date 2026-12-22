@@ -18,7 +18,9 @@
 # cookies or URLs still set up for plain HTTP: for a public n8n,
 # N8N_PROTOCOL other than https or N8N_SECURE_COOKIE other than true; for a
 # public Penpot, `disable-secure-session-cookies` in PENPOT_FLAGS (it also warns
-# about `disable-email-verification`). Domains under
+# about `disable-email-verification`); and, for a public Vaultwarden, a
+# VW_ADMIN_TOKEN that does not protect /admin: a `$` Compose would expand (an
+# Argon2 hash outside single quotes) or a short plain-text token. Domains under
 # .localhost and 127.x addresses are local (this host only): Caddy uses its
 # internal CA for them and their URLs are not checked; any other name or IP is
 # reachable from the network. It also refuses a CADDY_BIND_ADDR (the interface
@@ -89,6 +91,54 @@ has_flag() {
   return 1
 }
 
+# Shortest plain-text VW_ADMIN_TOKEN accepted on a public domain: random tokens
+# are longer (16 bytes are 22+ characters in base64, 32 in hex), passwords rarely.
+VW_ADMIN_TOKEN_MIN=20
+
+# expands_dollar KEY: Compose would expand a `$` of KEY's value in .env, so the
+# container would not get what is written there. Compose keeps `$` literal only
+# inside 'single quotes', as `$$`, or as `\$` in "double quotes"; a value from
+# the shell environment is never expanded. Any other `$` counts, even one Compose
+# might leave alone: single quotes are right for all of them.
+expands_dollar() {
+  local key="$1" line raw val=""
+  [ -z "${!key+x}" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    env_parse_line "$line" || continue
+    [ "$ENV_LINE_KEY" = "$key" ] || continue
+    raw="${line#*=}"; raw="${raw#"${raw%%[![:space:]]*}"}"
+    case "$raw" in
+      \'*) val="" ;;
+      \"*) val="${raw//\\\$/}" ;;
+      *)   val="$ENV_LINE_VAL" ;;   # without the inline comment
+    esac
+  done < "$ENV_FILE"
+  val="${val//\$\$/}"
+  [[ "$val" == *\$* ]]
+}
+
+# check_vw_admin_token DOMAIN: /admin of a public Vaultwarden (it can read the
+# config, invite and delete users) must not hang on a guessable token. Never
+# prints the token. Empty is fine: Vaultwarden then disables /admin.
+check_vw_admin_token() {
+  local token
+  if expands_dollar VW_ADMIN_TOKEN; then
+    proxy_problem "VW_ADMIN_TOKEN has a \$ outside single quotes: Compose expands it, so an Argon2 hash reaches Vaultwarden as a short, guessable plain-text token. Write VW_ADMIN_TOKEN='...' in .env, then ./start.sh vaultwarden"
+    return 0
+  fi
+  token="$(setting VW_ADMIN_TOKEN)"
+  token="${token//[[:space:]]/}"
+  case "$token" in
+    ""|\$argon2*|\$\$argon2*) ;;
+    *)
+      if [ "${#token}" -lt "$VW_ADMIN_TOKEN_MIN" ]; then
+        proxy_problem "VW_ADMIN_TOKEN is a plain-text token shorter than $VW_ADMIN_TOKEN_MIN characters but https://$1/admin is public: use an Argon2 hash (services/vaultwarden/README.md) or a long random token, or leave it empty to disable /admin"
+      else
+        warn "VW_ADMIN_TOKEN is in plain text: on a public domain prefer an Argon2 hash (services/vaultwarden/README.md)"
+      fi ;;
+  esac
+}
+
 # url_points_at KEY DEFAULT DOMAIN [SUFFIX]: KEY must be https://DOMAIN[SUFFIX]
 # (a trailing slash is tolerated unless SUFFIX gives one).
 url_points_at() {
@@ -144,6 +194,7 @@ proxy_check() {
   d="${domain_of[CADDY_VAULTWARDEN_DOMAIN]}"
   if is_hostname "$d" && ! is_local_host "$d"; then
     url_points_at VW_DOMAIN "http://localhost:8200" "$d"
+    check_vw_admin_token "$d"
   fi
   d="${domain_of[CADDY_CALCOM_DOMAIN]}"
   if is_hostname "$d" && ! is_local_host "$d"; then

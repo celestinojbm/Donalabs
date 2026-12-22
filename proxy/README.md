@@ -70,7 +70,10 @@ so a network-facing bind would publish every service. `check` refuses that.
    services, a malformed or reserved (`example.com`, `localhost`) email, any
    URL in the table that does not match its public domain, and a
    `CADDY_BIND_ADDR` that does not match the domains (loopback with a public
-   domain; a network-facing bind when every domain is local). It warns about an
+   domain; a network-facing bind when every domain is local). For a public
+   Vaultwarden it also refuses a `VW_ADMIN_TOKEN` with a `$` outside single
+   quotes (Compose would expand it, breaking an Argon2 hash) or a plain-text one
+   under 20 characters, and warns about a longer plain-text one. It warns about an
    empty email, Cal.com's rebuild, a `BIND_ADDR` other than `127.0.0.1`
    (services would also be reachable over plain HTTP, around Caddy), and local
    domains left next to public ones (they are reachable from the network too:

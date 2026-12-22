@@ -11,6 +11,10 @@
 #     counts as the compose default, which has it); disable-email-verification
 #     only warns; flags are whole words (split on whitespace or commas, as
 #     Penpot does), never globbed;
+#   * a public Vaultwarden needs a VW_ADMIN_TOKEN that protects /admin: a `$`
+#     Compose would expand (checked against the real `docker compose config`
+#     when available) and a short plain-text token are refused, a long one
+#     warns, an Argon2 hash or an empty value pass; the token is never printed;
 #   * CADDY_BIND_ADDR matches the domains: loopback with a public domain and a
 #     network-facing bind with only local domains (which would publish them)
 #     are refused, a mix warns; the compose file binds Caddy to it, 127.0.0.1
@@ -105,7 +109,7 @@ px() {
       -u CADDY_IMAGE_TAG -u VW_DOMAIN -u CALCOM_WEBAPP_URL -u PLAUSIBLE_BASE_URL \
       -u PENPOT_PUBLIC_URI -u N8N_WEBHOOK_URL -u N8N_HOSTNAME -u BIND_ADDR -u EDGE_NETWORK \
       -u CADDY_BIND_ADDR -u CADDY_ACME_EMAIL_DIRECTIVE \
-      -u N8N_PROTOCOL -u N8N_SECURE_COOKIE -u PENPOT_FLAGS \
+      -u N8N_PROTOCOL -u N8N_SECURE_COOKIE -u PENPOT_FLAGS -u VW_ADMIN_TOKEN \
       PATH="$SB/bin:$PATH" FAKE_CALLS="$SB/calls" "${PX_ENV[@]+"${PX_ENV[@]}"}" \
       "$SB/scripts/proxy.sh" "$@" 2>&1)"
   RC=$?
@@ -312,6 +316,102 @@ compose_defaults="$(sed -n 's/^ *PENPOT_FLAGS: \${PENPOT_FLAGS:-\(.*\)}$/\1/p' "
 script_default="$(sed -n 's/^PENPOT_DEFAULT_FLAGS="\(.*\)"$/\1/p' "$REPO/scripts/proxy.sh")"
 same_default() { [ -n "$script_default" ] && [ "$compose_defaults" = "$script_default" ]; }
 check "PENPOT_DEFAULT_FLAGS matches the penpot compose default" same_default
+
+# --- check: Vaultwarden admin token -------------------------------------------
+# shellcheck disable=SC2016  # literal $ on purpose, here and in the forms below
+HASH='$argon2id$v=19$m=65540,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2g'
+DOUBLED="${HASH//\$/\$\$}"
+ESCAPED="${HASH//\$/\\\$}"
+TOKEN48="Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4"
+
+# .env forms that hand Vaultwarden the hash as written, and forms that do not.
+HASH_OK=("'$HASH'" "'$HASH' # hashed" "$DOUBLED" "\"$ESCAPED\"" "\"$DOUBLED\"")
+HASH_BROKEN=("$HASH" "\"$HASH\"" "$HASH # hashed")
+
+for form in "${HASH_OK[@]}"; do
+  new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$form"
+  px check
+  check "public: accepts VW_ADMIN_TOKEN=$form" [ "$RC" -eq 0 ]
+  check "  without a warning about it" not has "VW_ADMIN_TOKEN"
+done
+for form in "${HASH_BROKEN[@]}"; do
+  new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$form"
+  px check
+  check "public: refuses VW_ADMIN_TOKEN=$form" [ "$RC" -eq 1 ]
+  check "  says to single-quote it" has "Write VW_ADMIN_TOKEN='...' in .env"
+  check "  as the only problem" has "1 problem(s)"
+  check "  without printing it" not has "c2FsdHNhbHQ"
+done
+
+new_sandbox; public_env; printf 'export VW_ADMIN_TOKEN = %s\r\n' "$HASH" >> "$SB/.env"
+px check
+check "public: an unquoted hash is seen with export, spaces and CRLF" has "outside single quotes"
+
+new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$HASH"; env_set VW_ADMIN_TOKEN "'$HASH'"
+px check
+check "public: the last assignment decides (fixed below)" [ "$RC" -eq 0 ]
+new_sandbox; public_env; env_set VW_ADMIN_TOKEN "'$HASH'"; env_set VW_ADMIN_TOKEN "$HASH"
+px check
+check "public: the last assignment decides (broken below)" [ "$RC" -eq 1 ]
+
+new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$HASH"
+PX_ENV=(VW_ADMIN_TOKEN="$HASH")
+px check
+check "public: a hash from the shell environment is never expanded" [ "$RC" -eq 0 ]
+
+for short in "hunter2-secret" "'GENERATE'" "nineteen-characters"; do
+  new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$short"
+  px check
+  check "public: refuses the short plain-text token $short" [ "$RC" -eq 1 ]
+  check "  says why" has "shorter than 20 characters but https://vault.donalabs.dev/admin is public"
+  check "  without printing it" not has "${short//\'/}"
+done
+new_sandbox; public_env; env_set VW_ADMIN_TOKEN "exactly-20-character"
+px check
+check "public: a 20-character token passes" [ "$RC" -eq 0 ]
+
+new_sandbox; public_env; env_set VW_ADMIN_TOKEN "'$TOKEN48'"
+px check
+check "public: the generated random token passes" [ "$RC" -eq 0 ]
+check "  but warns that it is in plain text" has "VW_ADMIN_TOKEN is in plain text"
+check "  without printing it" not has "$TOKEN48"
+
+new_sandbox; public_env; env_set VW_ADMIN_TOKEN ""
+px check
+check "public: an empty token (/admin disabled) passes" [ "$RC" -eq 0 ]
+check "  without a warning" not has "VW_ADMIN_TOKEN"
+
+new_sandbox; env_set VW_ADMIN_TOKEN "hunter2"
+px check
+check "a local Vaultwarden is not checked for its token" [ "$RC" -eq 0 ]
+new_sandbox; public_env; env_set CADDY_VAULTWARDEN_DOMAIN vault.localhost; env_set VW_ADMIN_TOKEN "hunter2"
+px check
+check "nor when only other services are public" not has "VW_ADMIN_TOKEN"
+
+new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$HASH"
+px up
+check "up refuses a hash Compose would expand" [ "$RC" -eq 1 ]
+check "  and never calls docker" [ "$(n_calls)" -eq 0 ]
+
+# The forms above, as the real Compose hands them to Vaultwarden (`config`
+# prints every literal $ as $$).
+if docker compose version >/dev/null 2>&1; then
+  vw_token() {
+    printf 'VW_ADMIN_TOKEN=%s\n' "$1" > "$WORK/vw.env"
+    env -u VW_ADMIN_TOKEN docker compose -f "$REPO/services/vaultwarden/docker-compose.yml" \
+      --env-file "$WORK/vw.env" config 2>/dev/null | sed -n 's/^ *ADMIN_TOKEN: *//p'
+  }
+  for form in "${HASH_OK[@]}"; do
+    check "compose: hands over the hash from $form" [ "$(vw_token "$form")" = "$DOUBLED" ]
+  done
+  for form in "${HASH_BROKEN[@]}"; do
+    check "compose: mangles the hash from $form" [ "$(vw_token "$form")" = "=19=65540,t=3,p=4" ]
+  done
+elif [ "${CI:-}" = "true" ]; then
+  fail "docker compose is required in CI for the VW_ADMIN_TOKEN checks"
+else
+  echo "  skip  docker compose not found (VW_ADMIN_TOKEN forms)"
+fi
 
 # --- check: email ------------------------------------------------------------
 for bad in "ops" "ops@" "@donalabs.dev" "ops@donalabs" "ops @donalabs.dev" "a@b@donalabs.dev"; do

@@ -18,6 +18,10 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   `.env.example`), naming only the keys, so no database, admin panel or
   encryption key runs with the password "GENERATE". Run
   `./scripts/generate-secrets.sh` to fill them.
+- **Quote an Argon2 `VW_ADMIN_TOKEN` with single quotes.** Otherwise Compose
+  expands each `$` and Vaultwarden's `/admin` is left with a guessable plain-text
+  token. For a public vault, `./scripts/proxy.sh check` refuses that and any
+  plain-text token under 20 characters, and warns about a longer plain-text one.
 - **Vaultwarden is the source of truth for credentials.** After first-run, store
   every service's admin login and API keys in Vaultwarden. Don't scatter secrets
   across notes and shell history.

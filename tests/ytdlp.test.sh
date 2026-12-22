@@ -8,7 +8,10 @@
 #   * that the download directory is always mounted by absolute path,
 #   * that `help` prints the header and no code,
 #   * that a YTDLP_VERSION older than 2026.7.4 (CVE-2026-55404), or one that
-#     cannot be compared, is refused before any docker call.
+#     cannot be compared, is refused before any docker call,
+#   * that the image build refuses the same versions: services/ytdlp/
+#     check-version.sh (run by the Dockerfile before apt-get and pip) under
+#     every POSIX shell found, with the same minimum as the wrapper.
 #
 # Docker is a stub local to this test that records each call's argv (one
 # argument per line) and never runs anything.
@@ -337,6 +340,64 @@ accepted_case 2026.08.09     # 08/09 are not read as octal
 
 # The shipped default and .env.example are accepted: section 4 already runs
 # both and checks the image they run.
+
+# --- 7. the same minimum at image build time (check-version.sh) -----------------
+# The Dockerfile runs check-version.sh before installing anything, so a direct
+# `docker compose --profile tools build ytdlp` refuses an old version too. It
+# runs under the image's /bin/sh (dash), so it is exercised under every POSIX
+# shell found, with the same cases as section 6.
+CHECK="$REPO/services/ytdlp/check-version.sh"
+DOCKERFILE="$REPO/services/ytdlp/Dockerfile"
+min_of() { sed -n 's/^MIN_YTDLP_VERSION="\(.*\)"$/\1/p' "$1"; }
+check "check-version.sh: same minimum as ytdlp.sh" \
+  test "$(min_of "$CHECK")" = "$(min_of "$REPO/services/ytdlp/ytdlp.sh")"
+check "check-version.sh: minimum is set" test -n "$(min_of "$CHECK")"
+check "check-version.sh: executable" test -x "$CHECK"
+check "check-version.sh: parses as POSIX sh" sh -n "$CHECK"
+
+# Dockerfile: copies it and runs it on the build arg BEFORE apt-get and pip.
+# "|| true": a missing line must reach the checks below as an empty value and
+# FAIL there by name, not abort the whole suite through set -e and pipefail.
+line_of() { grep -n -m1 -F -- "$1" "$DOCKERFILE" | cut -d: -f1 || true; }
+L_ARG="$(line_of 'ARG YTDLP_VERSION=')"
+L_COPY="$(line_of 'COPY check-version.sh ')"
+L_CHECK="$(line_of 'check-version.sh "$YTDLP_VERSION"')"
+L_APT="$(line_of 'apt-get')"
+L_PIP="$(line_of 'pip install')"
+check "Dockerfile: copies check-version.sh" test -n "$L_COPY"
+check "Dockerfile: runs it on \$YTDLP_VERSION" test -n "$L_CHECK"
+check "Dockerfile: the check sees the YTDLP_VERSION build arg" test "${L_ARG:-0}" -lt "${L_CHECK:-0}"
+check "Dockerfile: checks before apt-get" test "${L_CHECK:-99999}" -lt "${L_APT:-0}"
+check "Dockerfile: checks before pip install" test "${L_CHECK:-99999}" -lt "${L_PIP:-0}"
+check "Dockerfile: the default version is allowed" \
+  sh "$CHECK" "$(sed -n 's/^ARG YTDLP_VERSION=//p' "$DOCKERFILE")"
+check "docker-compose.yml: the default version is allowed" \
+  sh "$CHECK" "$(sed -n 's/.*YTDLP_VERSION: \${YTDLP_VERSION:-\([^}]*\)}.*/\1/p' "$REPO/services/ytdlp/docker-compose.yml")"
+
+CHECK_SHELLS=() SEEN=" "
+for c in sh dash bash; do
+  p="$(command -v "$c" 2>/dev/null)" || continue
+  r="$(readlink -f "$p")"
+  case "$SEEN" in *" $r "*) continue ;; esac
+  SEEN="$SEEN$r "; CHECK_SHELLS+=("$p")
+done
+for SH in "${CHECK_SHELLS[@]}"; do
+  n="$(basename "$SH")"
+  for v in 2026.7.4 2026.07.04 2026.7.10 2026.10.1 2026.7.4.1 2027.1.1 2026.08.09; do
+    set +e; OUT="$("$SH" "$CHECK" "$v" 2>&1)"; RC=$?; set -e
+    check "build check ($n) accepts $v" test "$RC" -eq 0
+  done
+  for v in 2026.7.3 2026.07.03 2026.6.30 2025.12.31 2026.7.4.dev0 2026.7.4rc1 latest 2027 \
+           2026.7.4.1.2 -2026.7.4 '$(id)' '' 2026..7 2026.7. .2026.7 '2026.7.4 ' 1234567890.1; do
+    set +e; OUT="$("$SH" "$CHECK" "$v" 2>&1)"; RC=$?; set -e
+    check "build check ($n) refuses '$v': exit 2" test "$RC" -eq 2
+    check "build check ($n) refuses '$v': names the value" out_has_any "YTDLP_VERSION '$v'" "YTDLP_VERSION $v "
+  done
+done
+set +e; OUT="$(sh "$CHECK" 2026.7.3 2>&1)"; set -e
+check "build check: names the minimum and the CVE" out_has "2026.7.4 (fixes CVE-2026-55404)"
+set +e; OUT="$(sh "$CHECK" 2>&1)"; RC=$?; set -e
+check "build check: no argument is refused (exit 2)" test "$RC" -eq 2
 
 echo
 echo "  $PASS passed, $FAIL failed"

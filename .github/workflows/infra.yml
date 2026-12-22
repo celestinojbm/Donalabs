@@ -80,6 +80,7 @@ jobs:
         # (the runner version) and 0.11.0.
         run: |
           shellcheck --severity=warning --external-sources \
+            services/ytdlp/check-version.sh \
             start.sh stop.sh update.sh backup.sh scripts/*.sh services/ytdlp/ytdlp.sh \
             services/plausible/start-plausible.sh tests/*.sh tests/fakes/docker
 

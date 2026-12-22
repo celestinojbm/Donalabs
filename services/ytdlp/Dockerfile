@@ -16,6 +16,12 @@ FROM python:3.12-slim-bookworm
 # Pin the yt-dlp PyPI package version (NOT a docker tag — yt-dlp ships as a package).
 ARG YTDLP_VERSION=2026.7.4
 
+# Refuse a YTDLP_VERSION older than 2026.7.4 (CVE-2026-55404), or one that cannot
+# be compared (latest, 2026.7.4rc1...), before installing anything. Same rule as
+# ./ytdlp.sh, so `docker compose --profile tools build ytdlp` is covered too.
+COPY check-version.sh /usr/local/lib/donalabs/check-version.sh
+RUN sh /usr/local/lib/donalabs/check-version.sh "$YTDLP_VERSION"
+
 # ffmpeg/ffprobe for media post-processing; CA certs for TLS.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg ca-certificates \

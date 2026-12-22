@@ -77,7 +77,8 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   passes URLs as `argv` after `--`, and runs as a non-root user in a throwaway
   container. Bump `YTDLP_VERSION` regularly — extractors and security fixes ship
   fast (use ≥ `2026.07.04`, which fixes CVE-2026-55404; the wrapper refuses to
-  build or run anything older, but `docker compose build` does not check it).
+  build or run anything older, and the image build refuses it too; an image
+  already built from an older version still runs with a direct `docker run`).
 
 ## Updates & backups
 

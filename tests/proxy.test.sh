@@ -322,11 +322,14 @@ check "PENPOT_DEFAULT_FLAGS matches the penpot compose default" same_default
 HASH='$argon2id$v=19$m=65540,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2g'
 DOUBLED="${HASH//\$/\$\$}"
 ESCAPED="${HASH//\$/\\\$}"
+BACKSLASHED="${HASH//\$/\\\\\$}"   # `\\$`: an escaped backslash, then a live $
 TOKEN48="Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4"
 
 # .env forms that hand Vaultwarden the hash as written, and forms that do not.
-HASH_OK=("'$HASH'" "'$HASH' # hashed" "$DOUBLED" "\"$ESCAPED\"" "\"$DOUBLED\"")
-HASH_BROKEN=("$HASH" "\"$HASH\"" "$HASH # hashed")
+HASH_OK=("'$HASH'" "'$HASH' # hashed" "$DOUBLED" "\"$ESCAPED\"" "\"$DOUBLED\"" "\"$ESCAPED\" # costs \$5")
+HASH_BROKEN=("$HASH" "\"$HASH\"" "$HASH # hashed" "\"$BACKSLASHED\"")
+# Kept literal with its `$$`, so not a hash for Vaultwarden: plain text.
+HASH_NOT=("'$DOUBLED'")
 
 for form in "${HASH_OK[@]}"; do
   new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$form"
@@ -342,6 +345,17 @@ for form in "${HASH_BROKEN[@]}"; do
   check "  as the only problem" has "1 problem(s)"
   check "  without printing it" not has "c2FsdHNhbHQ"
 done
+
+for form in "${HASH_NOT[@]}"; do
+  new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$form"
+  px check
+  check "public: VW_ADMIN_TOKEN=$form is not taken for a hash" has "VW_ADMIN_TOKEN is in plain text"
+  check "  without printing it" not has "c2FsdHNhbHQ"
+done
+new_sandbox; public_env
+PX_ENV=(VW_ADMIN_TOKEN="$DOUBLED")
+px check
+check "public: nor is a doubled hash from the shell environment" has "VW_ADMIN_TOKEN is in plain text"
 
 new_sandbox; public_env; printf 'export VW_ADMIN_TOKEN = %s\r\n' "$HASH" >> "$SB/.env"
 px check
@@ -405,7 +419,11 @@ if docker compose version >/dev/null 2>&1; then
     check "compose: hands over the hash from $form" [ "$(vw_token "$form")" = "$DOUBLED" ]
   done
   for form in "${HASH_BROKEN[@]}"; do
-    check "compose: mangles the hash from $form" [ "$(vw_token "$form")" = "=19=65540,t=3,p=4" ]
+    # shellcheck disable=SC1003  # a literal backslash
+    check "compose: mangles the hash from $form" [ "$(vw_token "$form" | tr -d '\\')" = "=19=65540,t=3,p=4" ]
+  done
+  for form in "${HASH_NOT[@]}"; do
+    check "compose: hands over $form with its \$\$" [ "$(vw_token "$form")" = "${DOUBLED//\$/\$\$}" ]
   done
 elif [ "${CI:-}" = "true" ]; then
   fail "docker compose is required in CI for the VW_ADMIN_TOKEN checks"

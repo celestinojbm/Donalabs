@@ -95,48 +95,55 @@ has_flag() {
 # are longer (16 bytes are 22+ characters in base64, 32 in hex), passwords rarely.
 VW_ADMIN_TOKEN_MIN=20
 
-# expands_dollar KEY: Compose would expand a `$` of KEY's value in .env, so the
-# container would not get what is written there. Compose keeps `$` literal only
-# inside 'single quotes', as `$$`, or as `\$` in "double quotes"; a value from
-# the shell environment is never expanded. Any other `$` counts, even one Compose
-# might leave alone: single quotes are right for all of them.
-expands_dollar() {
-  local key="$1" line raw val=""
-  [ -z "${!key+x}" ] || return 1
+# container_value KEY: sets CONTAINER_VAL to what the container gets for KEY once
+# Compose has expanded .env; returns 1 if a `$` would be expanded. Compose keeps
+# `$` literal inside 'single quotes' (where `$$` stays `$$`), and elsewhere as
+# `$$` or, in "double quotes", as `\$`; a value from the shell environment is
+# never expanded. Any other `$` counts, even one Compose might leave alone:
+# single quotes are right for all of them.
+container_value() {
+  local key="$1" line raw val="" literal=1 bs=$'\001' dollar=$'\002'
+  if [ -n "${!key+x}" ]; then CONTAINER_VAL="${!key}"; return 0; fi
   while IFS= read -r line || [ -n "$line" ]; do
     env_parse_line "$line" || continue
     [ "$ENV_LINE_KEY" = "$key" ] || continue
     raw="${line#*=}"; raw="${raw#"${raw%%[![:space:]]*}"}"
+    literal=0
     case "$raw" in
-      \'*) val="" ;;
-      \"*) val="${raw//\\\$/}" ;;
-      *)   val="$ENV_LINE_VAL" ;;   # without the inline comment
+      \'*) literal=1 ;;
+      \"*) # Set escapes aside, `\\` first: in `\\$` the `$` is not escaped.
+           raw="${raw//\\\\/$bs}"; raw="${raw//\\\$/$dollar}"
+           env_parse_line "$key=$raw" ;;
     esac
+    val="$ENV_LINE_VAL"
   done < "$ENV_FILE"
-  val="${val//\$\$/}"
-  [[ "$val" == *\$* ]]
+  if [ "$literal" -eq 0 ]; then
+    val="${val//\$\$/$dollar}"
+    [[ "$val" != *\$* ]] || return 1
+    val="${val//$dollar/\$}"; val="${val//$bs/\\}"
+  fi
+  CONTAINER_VAL="$val"
 }
 
 # check_vw_admin_token DOMAIN: /admin of a public Vaultwarden (it can read the
 # config, invite and delete users) must not hang on a guessable token. Never
 # prints the token. Empty is fine: Vaultwarden then disables /admin.
 check_vw_admin_token() {
-  local token
-  if expands_dollar VW_ADMIN_TOKEN; then
+  local token CONTAINER_VAL=""
+  if ! container_value VW_ADMIN_TOKEN; then
     proxy_problem "VW_ADMIN_TOKEN has a \$ outside single quotes: Compose expands it, so an Argon2 hash reaches Vaultwarden as a short, guessable plain-text token. Write VW_ADMIN_TOKEN='...' in .env, then ./start.sh vaultwarden"
     return 0
   fi
-  token="$(setting VW_ADMIN_TOKEN)"
-  token="${token//[[:space:]]/}"
-  case "$token" in
-    ""|\$argon2*|\$\$argon2*) ;;
-    *)
-      if [ "${#token}" -lt "$VW_ADMIN_TOKEN_MIN" ]; then
-        proxy_problem "VW_ADMIN_TOKEN is a plain-text token shorter than $VW_ADMIN_TOKEN_MIN characters but https://$1/admin is public: use an Argon2 hash (services/vaultwarden/README.md) or a long random token, or leave it empty to disable /admin"
-      else
-        warn "VW_ADMIN_TOKEN is in plain text: on a public domain prefer an Argon2 hash (services/vaultwarden/README.md)"
-      fi ;;
+  token="${CONTAINER_VAL//[[:space:]]/}"
+  case "$CONTAINER_VAL" in
+    \$argon2*) return 0 ;;
   esac
+  [ -n "$token" ] || return 0
+  if [ "${#token}" -lt "$VW_ADMIN_TOKEN_MIN" ]; then
+    proxy_problem "VW_ADMIN_TOKEN is a plain-text token shorter than $VW_ADMIN_TOKEN_MIN characters but https://$1/admin is public: use an Argon2 hash (services/vaultwarden/README.md) or a long random token, or leave it empty to disable /admin"
+  else
+    warn "VW_ADMIN_TOKEN is in plain text: on a public domain prefer an Argon2 hash, which must reach Vaultwarden starting with a single \$ (services/vaultwarden/README.md)"
+  fi
 }
 
 # url_points_at KEY DEFAULT DOMAIN [SUFFIX]: KEY must be https://DOMAIN[SUFFIX]

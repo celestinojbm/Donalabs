@@ -141,7 +141,9 @@ release notes, then run `./update.sh <service>`.
 `pg_dump`s of every Postgres database, `tar.gz` snapshots of each data volume
 (Vaultwarden, Open WebUI, n8n, Penpot assets, Plausible app data, ClickHouse
 events), and a copy of `.env` (which holds the encryption keys required to read
-the restored data — **keep backups private**). Old backups beyond
+the restored data — **keep backups private**). Each folder is readable only by
+the user who ran the backup (mode 0700; older 0755 ones are closed on the next
+run), so whatever copies them off-host must run as that user or root. Old backups beyond
 `BACKUP_RETENTION` (default 7, integer ≥ 1) are pruned.
 
 A backup is **complete** only if every database and volume was captured.

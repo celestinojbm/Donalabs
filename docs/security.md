@@ -95,7 +95,10 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   takes a safety backup first).
 - **Back up regularly and keep backups private.** `./backup.sh` includes a copy of
   `.env` (with all keys). Store backups somewhere encrypted/off-host; a backup is
-  as sensitive as the live platform. `./scripts/backup-seal.sh seal --latest`
+  as sensitive as the live platform. Each `backups/<timestamp>/` folder is mode
+  0700, so other users of the host cannot read it (`backup.sh` also closes older
+  0755 ones); that mode does not follow a single file copied out of the folder.
+  `./scripts/backup-seal.sh seal --latest`
   encrypts one into a single file for that (README, *Off-host copies*); keep its
   passphrase off the host too, since Vaultwarden is inside the backup.
 

@@ -18,6 +18,8 @@
 #   env.backup      a copy of .env (SECRETS — keep this backup private!)
 #   MANIFEST.txt    what was captured, ending in "STATUS: COMPLETE" or
 #                   "STATUS: INCOMPLETE"
+# Every backup folder is private to the user who runs this (mode 0700): the
+# dumps and tarballs are as sensitive as the live data.
 #
 # Exit status: 0 when the backup is complete, 1 when it is INCOMPLETE (anything
 # skipped or failed), so cron mail / update.sh notice it. An incomplete backup is
@@ -56,11 +58,29 @@ fi
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 DEST="${DONALABS_ROOT}/backups/${STAMP}"
+umask 077   # nothing below is ever readable by other users, not even briefly
 mkdir -p "$DEST"
 MANIFEST="${DEST}/MANIFEST.txt"
 echo "DonaLabs backup ${STAMP} (UTC)" > "$MANIFEST"
 
 info "backup destination: backups/${STAMP}"
+
+# The folder's own mode is what protects the volume tarballs: the container
+# writes them as root with 0644, and a non-root operator cannot chmod them.
+# Backups taken before folders were private (0755) are closed here too; chmod
+# leaves the mtime, which retention sorts by, alone. Never fatal: a filesystem
+# without Unix modes (exFAT, some NAS mounts) must not stop the backup.
+for d in "${DONALABS_ROOT}/backups"/[0-9]*-[0-9]*/; do
+  d="${d%/}"
+  if [ ! -d "$d" ] || [ -L "$d" ]; then continue; fi
+  [ -n "$(find "$d" -prune -perm /077)" ] || continue
+  chmod go-rwx "$d" 2>/dev/null || true
+  if [ -n "$(find "$d" -prune -perm /077)" ]; then
+    warn "backups/$(basename "$d") is accessible to other users of this host and could not be made private"
+  else
+    info "made backups/$(basename "$d") private (0700)"
+  fi
+done
 
 FAILED=()   # hard errors: always make the backup incomplete
 SKIPPED=()  # missing components: incomplete unless --allow-partial

@@ -140,7 +140,7 @@ curl -fsS http://vaultwarden:80/alive && echo "vault up"
   ```bash
   docker run --rm -it vaultwarden/server /vaultwarden hash
   ```
-  Paste the resulting `$argon2...` string as `VW_ADMIN_TOKEN` (keep it single-quoted in `.env` so the `$` is safe).
+  Paste the resulting `$argon2...` string as `VW_ADMIN_TOKEN` and recreate with `./start.sh vaultwarden`. **Keep it single-quoted in `.env`:** otherwise Compose expands each `$…` and Vaultwarden gets what is left (`=19=65540,t=3,p=4` with the default parameters) as a plain-text token anyone can guess. `./scripts/proxy.sh check` refuses that before exposing the vault. A token saved from the `/admin` page lives in `/data/config.json` and overrides `.env`; the check cannot see it.
 - **Keep the port on `127.0.0.1`.** `BIND_ADDR=127.0.0.1` keeps the published port off the LAN; only expose it through Caddy.
 
 ## 9. Health check

@@ -104,7 +104,7 @@ trap 'exit 130' INT TERM
 # KEY=VALUE, optionally indented and/or prefixed with `export`.
 SECRET_RE='^([[:space:]]*(export[[:space:]]+)?)([A-Z0-9_]+)=(.*)$'
 # Anything that still looks like an assignment of the literal GENERATE.
-LEFTOVER_RE='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*['"'"'"]?GENERATE(['"'"'"[:space:]#]|$)'
+LEFTOVER_RE='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:][[:space:]]*['"'"'"]?GENERATE(['"'"'"[:space:]#]|$)'
 
 changed=0 crlf=0
 declare -a leftover=()
@@ -136,7 +136,7 @@ done < "$SOURCE_FILE"
 
 if [ "${#leftover[@]}" -gt 0 ]; then
   echo "error: literal GENERATE left for: ${leftover[*]}" >&2
-  echo "       (no generator for that key, or a form like 'KEY = GENERATE' /" >&2
+  echo "       (no generator for that key, or a form like 'KEY = GENERATE', 'KEY: GENERATE' /" >&2
   echo "        'KEY=GENERATE # comment'). Fix those lines and re-run." >&2
   echo "       .env was NOT modified." >&2
   exit 1

@@ -107,7 +107,7 @@ container_value() {
   while IFS= read -r line || [ -n "$line" ]; do
     env_parse_line "$line" || continue
     [ "$ENV_LINE_KEY" = "$key" ] || continue
-    raw="${line#*=}"; raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${line#*[=:]}"; raw="${raw#"${raw%%[![:space:]]*}"}"
     literal=0
     case "$raw" in
       \'*) literal=1 ;;

@@ -37,9 +37,9 @@ require_env() {
 # One .env line -> ENV_LINE_KEY / ENV_LINE_VAL, the way Docker Compose reads it,
 # so the scripts see the same values as the containers (checked against
 # `docker compose config` in tests/lib.test.sh). Returns 1 for blank lines,
-# comments and anything that is not KEY=VALUE. Never shell-evaluates the value.
+# comments and anything that is not an assignment. Never shell-evaluates the value.
 #   * CRLF line endings, leading indentation, an `export ` prefix and spaces
-#     around `=` are accepted.
+#     around `=` are accepted; so are `KEY: value` and a leading UTF-8 BOM.
 #   * Unquoted value: surrounding whitespace is trimmed and an inline comment
 #     (` #` and everything after it) is dropped; `a#b` stays `a#b`.
 #   * 'single quotes': literal up to the closing quote.
@@ -50,7 +50,8 @@ require_env() {
 # Compose itself refuse the file, is kept literally.
 env_parse_line() {
   local line="${1%$'\r'}" val out="" c i
-  [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]] || return 1
+  line="${line#$'\xef\xbb\xbf'}"
+  [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:](.*)$ ]] || return 1
   ENV_LINE_KEY="${BASH_REMATCH[2]}"
   val="${BASH_REMATCH[3]}"
   val="${val#"${val%%[![:space:]]*}"}"

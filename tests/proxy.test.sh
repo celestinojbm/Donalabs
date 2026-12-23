@@ -361,6 +361,12 @@ new_sandbox; public_env; printf 'export VW_ADMIN_TOKEN = %s\r\n' "$HASH" >> "$SB
 px check
 check "public: an unquoted hash is seen with export, spaces and CRLF" has "outside single quotes"
 
+new_sandbox; public_env; printf "VW_ADMIN_TOKEN: '%s'\n" "$HASH" >> "$SB/.env"
+px check
+check "public: a quoted hash after 'KEY:' is accepted" [ "$RC" -eq 0 ]
+new_sandbox; public_env; printf 'VW_ADMIN_TOKEN: %s\n' "$HASH" >> "$SB/.env"
+px check
+check "public: an unquoted hash after 'KEY:' is refused" has "Write VW_ADMIN_TOKEN='...' in .env"
 new_sandbox; public_env; env_set VW_ADMIN_TOKEN "$HASH"; env_set VW_ADMIN_TOKEN "'$HASH'"
 px check
 check "public: the last assignment decides (fixed below)" [ "$RC" -eq 0 ]

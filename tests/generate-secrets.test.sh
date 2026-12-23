@@ -356,6 +356,7 @@ fail_closed_case() {  # label sed-expr key
 fail_closed_case "unknown key"    '$a\
 OLD_SERVICE_PASSWORD=GENERATE' OLD_SERVICE_PASSWORD
 fail_closed_case "spaces around =" 's/^N8N_DB_PASSWORD=GENERATE$/N8N_DB_PASSWORD = GENERATE/' N8N_DB_PASSWORD
+fail_closed_case "colon separator" 's/^N8N_DB_PASSWORD=GENERATE$/N8N_DB_PASSWORD: GENERATE/' N8N_DB_PASSWORD
 fail_closed_case "inline comment"  's/^N8N_DB_PASSWORD=GENERATE$/N8N_DB_PASSWORD=GENERATE # todo/' N8N_DB_PASSWORD
 
 new_sandbox

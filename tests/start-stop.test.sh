@@ -10,6 +10,9 @@
 #     parsed the way Compose reads it (quotes, CRLF, `export`, inline comment);
 #     they name only the keys, never print a value, and touch nothing (no
 #     network created, nothing started, no backup taken).
+#   * start.sh and update.sh warn, before starting anything, when BIND_ADDR
+#     publishes the ports beyond this host (resolved like Compose does: shell,
+#     then .env, then 127.0.0.1), and start.sh reports the real binding.
 #   * The happy paths still work: start.sh starts the stack (all or named
 #     services) and prints the access URLs.
 #
@@ -118,6 +121,76 @@ check "start: runs 'compose up -d'"           logged "compose up -d"
 check "start: prints the access URLs"         has "Vaultwarden (passwords)"
 run start.sh n8n vaultwarden
 check "start SERVICES: only those"            logged "compose up -d n8n vaultwarden"
+
+# --- start.sh / update.sh: BIND_ADDR beyond this host --------------------------
+unset BIND_ADDR   # the runner's own value must not leak in
+WARNING="published beyond this host"
+# bind_env LINE: the good .env with its BIND_ADDR line replaced (or removed).
+bind_env() { { grep -v '^BIND_ADDR=' "$GOOD_ENV"; printf '%s\n' "$1"; } > "$R/.env"; }
+# compose_ip: the address the real `docker compose` publishes on with that .env.
+REAL_DOCKER="$(PATH="${PATH#"$WORK/bin:"}" command -v docker || true)"
+if [ -n "$REAL_DOCKER" ] && ! "$REAL_DOCKER" compose version >/dev/null 2>&1; then REAL_DOCKER=""; fi
+if [ -z "$REAL_DOCKER" ] && [ "${CI:-}" = true ]; then
+  fail "docker compose is available in CI (binding cross-check)"
+fi
+compose_ip() {
+  "$REAL_DOCKER" compose -f "$REPO/services/vaultwarden/docker-compose.yml" --env-file "$R/.env" config \
+    | sed -n 's/^ *host_ip: *//p' | tr -d "'\""
+}
+# bind_case local|exposed ADDR LINE: what start.sh must say with LINE in .env.
+bind_case() {
+  local want="$1" addr="$2" line="$3" ip
+  bind_env "$line"
+  run start.sh
+  check "start, '${line%$'\r'}': starts"          eval '[ "$RC" -eq 0 ] && logged "compose up -d"'
+  if [ "$want" = exposed ]; then
+    check "  warns, naming $addr"                 has "BIND_ADDR=$addr: the services' ports are $WARNING"
+    check "  the URL list says so"                has "ports bound to $addr: reachable from the network"
+    check "  never claims to be local"            not has "this host only"
+  else
+    check "  no warning"                          not has "$WARNING"
+    check "  the URL list says so"                has "ports bound to $addr: this host only"
+  fi
+  if [ -n "$REAL_DOCKER" ]; then
+    ip="$(compose_ip)"
+    check "  same address as docker compose ($ip)" [ "$ip" = "$(sed 's/^\[\(.*\)\]$/\1/' <<<"$addr")" ]
+  fi
+}
+not() { ! "$@"; }
+
+bind_case local   127.0.0.1    "BIND_ADDR=127.0.0.1"
+bind_case local   127.0.0.1    ""
+bind_case local   127.0.0.1    "BIND_ADDR="
+bind_case local   127.0.0.1    $'BIND_ADDR="127.0.0.1"\r'
+bind_case local   127.0.0.2    "BIND_ADDR=127.0.0.2"
+bind_case local   "[::1]"      "BIND_ADDR=[::1]"
+bind_case exposed 0.0.0.0      "BIND_ADDR=0.0.0.0"
+bind_case exposed 0.0.0.0      "export BIND_ADDR='0.0.0.0'   # LAN"
+bind_case exposed 192.168.1.20 "BIND_ADDR=192.168.1.20"
+bind_case exposed 128.0.0.1    "BIND_ADDR=128.0.0.1"
+bind_case exposed "[::]"       "BIND_ADDR=[::]"
+
+# The shell wins over .env, even when empty, as in Compose.
+bind_env "BIND_ADDR=127.0.0.1"
+export BIND_ADDR=0.0.0.0
+run start.sh
+check "start, shell 0.0.0.0 over .env 127.0.0.1: warns"   has "$WARNING"
+check "  and the URL list uses the shell's value"         has "ports bound to 0.0.0.0"
+bind_env "BIND_ADDR=0.0.0.0"
+export BIND_ADDR=""
+run start.sh
+check "start, empty shell value over .env 0.0.0.0: local" eval 'not has "$WARNING" && has "ports bound to 127.0.0.1: this host only"'
+unset BIND_ADDR
+
+# The warning comes before anything starts, while Ctrl-C still helps.
+run start.sh
+check "start, exposed: warns before starting"   eval '[[ "${OUT%%starting all*}" == *"$WARNING"* ]]'
+run update.sh n8n
+check "update, exposed: warns and still updates" eval '[ "$RC" -eq 0 ] && has "$WARNING" && logged "compose up -d n8n"'
+check "update, exposed: warns before the backup" eval '[[ "${OUT%%taking a safety backup*}" == *"$WARNING"* ]]'
+bind_env "BIND_ADDR=127.0.0.1"
+run update.sh n8n
+check "update, local: no warning"               not has "$WARNING"
 
 # --- start.sh / update.sh: placeholder secrets ----------------------------------
 # with_line FILE KEY LINE: the good .env with KEY's line replaced by LINE.

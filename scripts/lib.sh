@@ -136,6 +136,36 @@ require_generated_secrets() {
   exit 1
 }
 
+# --- published ports ---------------------------------------------------------
+# The host interface the services' ports bind to, as Compose resolves
+# ${BIND_ADDR:-127.0.0.1}: a variable set in the shell (even empty) wins over
+# .env, and an empty result means the default. Call it before load_env, which
+# overwrites the shell's value with the one in .env.
+bind_addr() {
+  local val=""
+  if [ -n "${BIND_ADDR+x}" ]; then
+    val="$BIND_ADDR"
+  elif [ -f "$ENV_FILE" ]; then
+    val="$(env_get "$ENV_FILE" BIND_ADDR)" || val=""
+  fi
+  printf '%s\n' "${val:-127.0.0.1}"
+}
+
+# bind_is_local ADDR: only this host can reach a port bound to ADDR.
+bind_is_local() {
+  [[ "$1" =~ ^127(\.[0-9]{1,3}){3}$ || "$1" == "::1" || "$1" == "[::1]" ]]
+}
+
+# Say so before publishing the services outside this host. Only a warning:
+# BIND_ADDR is a supported setting (a LAN behind its own firewall).
+warn_if_exposed() {
+  local bind; bind="$(bind_addr)"
+  bind_is_local "$bind" && return 0
+  warn "BIND_ADDR=$bind: the services' ports are published beyond this host, over plain HTTP and around Caddy."
+  warn "  Docker's published ports usually bypass host firewalls such as ufw, and signups are open until you close them."
+  warn "  To keep them on this host set BIND_ADDR=127.0.0.1; for public access use ./scripts/proxy.sh (docs/security.md)."
+}
+
 # --- shared network ----------------------------------------------------------
 # EDGE_NETWORK from .env, or the default when it is unset, empty or there is no
 # .env yet. Parsed like Compose does: a CRLF .env must not yield "name\r".

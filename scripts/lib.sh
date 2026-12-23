@@ -37,9 +37,9 @@ require_env() {
 # One .env line -> ENV_LINE_KEY / ENV_LINE_VAL, the way Docker Compose reads it,
 # so the scripts see the same values as the containers (checked against
 # `docker compose config` in tests/lib.test.sh). Returns 1 for blank lines,
-# comments and anything that is not KEY=VALUE. Never shell-evaluates the value.
+# comments and anything that is not an assignment. Never shell-evaluates the value.
 #   * CRLF line endings, leading indentation, an `export ` prefix and spaces
-#     around `=` are accepted.
+#     around `=` are accepted; so are `KEY: value` and a leading UTF-8 BOM.
 #   * Unquoted value: surrounding whitespace is trimmed and an inline comment
 #     (` #` and everything after it) is dropped; `a#b` stays `a#b`.
 #   * 'single quotes': literal up to the closing quote.
@@ -50,7 +50,8 @@ require_env() {
 # Compose itself refuse the file, is kept literally.
 env_parse_line() {
   local line="${1%$'\r'}" val out="" c i
-  [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]] || return 1
+  line="${line#$'\xef\xbb\xbf'}"
+  [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*[=:](.*)$ ]] || return 1
   ENV_LINE_KEY="${BASH_REMATCH[2]}"
   val="${BASH_REMATCH[3]}"
   val="${val#"${val%%[![:space:]]*}"}"
@@ -134,6 +135,36 @@ require_generated_secrets() {
   sed 's/^/    /' <<<"$keys" >&2   # key names only, never a value
   err "run ./scripts/generate-secrets.sh: it fills only those and keeps every other value"
   exit 1
+}
+
+# --- published ports ---------------------------------------------------------
+# The host interface the services' ports bind to, as Compose resolves
+# ${BIND_ADDR:-127.0.0.1}: a variable set in the shell (even empty) wins over
+# .env, and an empty result means the default. Call it before load_env, which
+# overwrites the shell's value with the one in .env.
+bind_addr() {
+  local val=""
+  if [ -n "${BIND_ADDR+x}" ]; then
+    val="$BIND_ADDR"
+  elif [ -f "$ENV_FILE" ]; then
+    val="$(env_get "$ENV_FILE" BIND_ADDR)" || val=""
+  fi
+  printf '%s\n' "${val:-127.0.0.1}"
+}
+
+# bind_is_local ADDR: only this host can reach a port bound to ADDR.
+bind_is_local() {
+  [[ "$1" =~ ^127(\.[0-9]{1,3}){3}$ || "$1" == "::1" || "$1" == "[::1]" ]]
+}
+
+# Say so before publishing the services outside this host. Only a warning:
+# BIND_ADDR is a supported setting (a LAN behind its own firewall).
+warn_if_exposed() {
+  local bind; bind="$(bind_addr)"
+  bind_is_local "$bind" && return 0
+  warn "BIND_ADDR=$bind: the services' ports are published beyond this host, over plain HTTP and around Caddy."
+  warn "  Docker's published ports usually bypass host firewalls such as ufw, and signups are open until you close them."
+  warn "  To keep them on this host set BIND_ADDR=127.0.0.1; for public access use ./scripts/proxy.sh (docs/security.md)."
 }
 
 # --- shared network ----------------------------------------------------------

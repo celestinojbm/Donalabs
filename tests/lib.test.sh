@@ -59,6 +59,10 @@ t "export prefix"                 'export A=x'                 'A=x'
 t "export with several spaces"    'export   A=x'               'A=x'
 t "leading indentation"           $'  \tA=x'                   'A=x'
 t "spaces around ="               'A = spaced'                 'A=spaced'
+t "colon separator"               'A: x'                      'A=x'
+t "colon without a space"         'A:x=y'                     'A=x=y'
+t "= before a colon"              'A=:x'                      'A=:x'
+t "UTF-8 BOM"                     $'\xef\xbb\xbfA=x'          'A=x'
 t "empty value"                   'A='                         "A=''"
 t "value with = signs"            'A=k=v=w'                    'A=k=v=w'
 t "inner spaces kept"             'A=one two  three'           "A=one\\ two\\ \\ three"
@@ -157,6 +161,8 @@ else
   # Every line here is one Compose accepts; ${VAR} interpolation is left out on
   # purpose (documented as unsupported in lib.sh).
   {
+    printf '\xef\xbb\xbf%s\n' 'P_BOM=bom'
+    printf '%s\n' 'P_COLON: colon' 'export P_COLON_TIGHT:a=b' 'P_COLON_VAL=:v' 'P_COLON_Q : "q" # c'
     printf '%s\r\n' 'P_CRLF=crlf' 'P_DQ_CRLF="dq crlf"'
     printf '%s\n' '# comment' '' 'export P_EXPORT=exported' '   P_INDENT=indented' 'P_SPACES = spaced' \
       "P_SQ='single # not comment'" 'P_DQ_COMMENT="q" # c' "P_SQ_COMMENT='s' #c" \
@@ -166,7 +172,7 @@ else
       'P_ESC_T="a\tb"' 'P_UNQ_BS=un\"q' "P_SQ_BS='lit\\n'" 'P_EMPTY=' 'P_EMPTY_DQ=""' \
       'P_AFTER="a"b' 'P_FLAGS=enable-a enable-b'
   } > "$D/.env"
-  keys="$(grep -oE '^[[:space:]]*(export[[:space:]]+)?P_[A-Z_]+' "$D/.env" | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//' | sort -u)"
+  keys="$(sed $'1s/^\xef\xbb\xbf//' "$D/.env" | grep -oE '^[[:space:]]*(export[[:space:]]+)?P_[A-Z_]+' | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//' | sort -u)"
   { echo 'services:'; echo '  x:'; echo '    image: scratch'; echo '    environment:'
     for k in $keys; do echo "      $k: \"[\${$k}]\""; done; } > "$D/compose.yml"
   if ! ( cd "$D" && docker compose config --format json ) > "$SB/compose.json" 2> "$SB/compose.err"; then

@@ -7,7 +7,8 @@
 #
 # Creates the shared network and verifies .env exists first. Refuses to start
 # while .env still holds a GENERATE placeholder (copied from .env.example
-# instead of made by ./scripts/generate-secrets.sh).
+# instead of made by ./scripts/generate-secrets.sh). Warns when BIND_ADDR
+# publishes the services beyond this host.
 # =============================================================================
 set -euo pipefail
 . "$(dirname "$0")/scripts/lib.sh"
@@ -16,6 +17,8 @@ require_docker
 require_env
 require_generated_secrets
 ensure_network
+warn_if_exposed
+BIND="$(bind_addr)"   # before load_env, which hides a shell override
 
 if [ "$#" -gt 0 ]; then
   info "starting: $*"
@@ -30,7 +33,11 @@ ok "Services started. Current status:"
 dc ps --format 'table {{.Name}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null || dc ps
 
 echo
-info "Access URLs (default local binding on 127.0.0.1):"
+if bind_is_local "$BIND"; then
+  info "Access URLs (ports bound to $BIND: this host only):"
+else
+  info "Access URLs (ports bound to $BIND: reachable from the network):"
+fi
 load_env
 cat <<EOF
   Vaultwarden (passwords)   ${VW_DOMAIN:-http://localhost:8200}

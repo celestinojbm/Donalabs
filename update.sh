@@ -16,6 +16,7 @@ require_docker
 require_env
 require_generated_secrets
 ensure_network
+warn_if_exposed
 
 DO_BACKUP=1
 if [ "${1:-}" = "--no-backup" ]; then DO_BACKUP=0; shift; fi

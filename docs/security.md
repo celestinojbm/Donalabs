@@ -40,6 +40,10 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
 
 - **Default is local-only.** Published ports bind to `127.0.0.1` (`BIND_ADDR`).
   Nothing is reachable from the LAN/Internet until you change that or add a proxy.
+  With any other `BIND_ADDR` (in `.env` or the shell), `./start.sh` and
+  `./update.sh` warn before starting anything: every service is then served over
+  plain HTTP, and Docker's published ports usually bypass host firewalls such as
+  `ufw`. It is only a warning, and a direct `docker compose up` does not show it.
 - **Databases are private.** They sit on per-service internal networks and never
   join `donalabs_edge`, so no other project (or attacker on the edge) can reach
   them directly.

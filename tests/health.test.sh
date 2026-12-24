@@ -5,7 +5,9 @@
 # Uses the REAL curl against a throwaway local HTTP server (python3), because the
 # bug this guards against lives in how curl reports codes and exit statuses:
 # `curl -f ... -w '%{http_code}' || echo 000` printed "503000" / "000000".
-# Docker is a small stub local to this test (only `compose ps` matters here).
+# Docker is a small stub local to this test (`compose ps`, `compose config`,
+# `ps -a` and `exec`); section 7 also reads the repo's compose files with the
+# real `docker compose config` (client side, no daemon).
 #
 # Needs python3 (preinstalled on the GitHub ubuntu runners). Locally it is
 # optional: without it the test is skipped, but in CI (CI=true) a missing
@@ -85,6 +87,9 @@ PORT="$(cat "$WORK/port")"
 # A port with nothing listening: bind one, then release it.
 DEAD_PORT="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 
+# Every always-on container of the stub's config.yml running.
+ALL_UP=$'donalabs-app|running|Up 2 hours\ndonalabs-cache|running|Up 2 hours (healthy)\ndonalabs-unnamed-1|running|Up 2 hours'
+
 # --- sandbox -----------------------------------------------------------------
 new_sandbox() {
   SB="$WORK/sb.$RANDOM$RANDOM"
@@ -99,6 +104,32 @@ PENPOT_HOST_PORT=$PORT
 N8N_HOST_PORT=$PORT
 OPENWEBUI_HOST_PORT=$PORT
 EOF
+  # What `docker compose config` resolves to: two always-on services, a one-shot
+  # job and one with no container_name (Compose names it <project>-<service>-1).
+  cat > "$SB/config.yml" <<'YML'
+name: donalabs
+services:
+  app:
+    container_name: donalabs-app
+    environment:
+      container_name: decoy-env
+      restart: "no"
+    restart: unless-stopped
+  cache:
+    restart: always
+    container_name: donalabs-cache
+  init:
+    container_name: donalabs-init
+    restart: "no"
+  nopolicy:
+    container_name: donalabs-nopolicy
+  unnamed:
+    restart: unless-stopped
+networks:
+  edge:
+    name: donalabs_edge
+    restart: always
+YML
   # docker stub: `compose ps --format` with .State prints $FAKE_PS (one
   # "name state health" per line); any other compose call prints a table.
   cat > "$SB/bin/docker" <<'SH'
@@ -115,7 +146,17 @@ case "${1:-}" in
         *) echo "NAME STATUS" ;;
       esac
     fi
+    if [ "${2:-}" = "config" ]; then
+      [ -z "${FAKE_CONFIG_FAIL:-}" ] || { echo "invalid compose file" >&2; exit 1; }
+      cat "$(dirname "$0")/../config.yml"
+    fi
     exit 0 ;;
+  # `docker ps -a --format NAME|STATE|STATUS`: $FAKE_ALL. Without -a the real
+  # one hides stopped containers, so the stub refuses it.
+  ps)
+    [ "${2:-}" = -a ] || { echo "docker stub: ps without -a" >&2; exit 99; }
+    [ -z "${FAKE_ALL_FAIL:-}" ] || exit 1
+    printf '%s\n' "$FAKE_ALL" ;;
   # `docker exec donalabs-open-webui sh -c SCRIPT`: runs SCRIPT here (real sh,
   # real curl) with only the container env Open WebUI gets from compose, taken
   # from FAKE_OLLAMA / FAKE_OPENAI / FAKE_OPENAI_KEY. FAKE_EXEC_FAIL: the
@@ -141,7 +182,7 @@ SH
   : > "$SB/curl.argv"
   : > "$WORK/status"
   : > "$WORK/status.log"
-  export FAKE_PS="" FAKE_PS_FAIL=""
+  export FAKE_PS="" FAKE_PS_FAIL="" FAKE_CONFIG_FAIL="" FAKE_ALL_FAIL="" FAKE_ALL="$ALL_UP"
   export FAKE_EXEC_FAIL="" FAKE_NOCURL="" FAKE_OLLAMA="" FAKE_OPENAI="" FAKE_OPENAI_KEY=""
 }
 
@@ -348,6 +389,85 @@ new_sandbox
 export FAKE_OLLAMA="http://127.0.0.1:$DEAD_PORT"
 run_health
 check "provider section precedes the verdict" grep -q 'all 6 probed services reachable' <<< "$(prov_out | tail -n 1)"
+
+# --- 7. containers that are down but have no endpoint of their own -------------
+new_sandbox
+run_health
+check "all containers up: exit 0" [ "$RC" -eq 0 ]
+check "all containers up: nothing reported" not grep -qE 'container not running|NOT checked' <<< "$OUT"
+
+new_sandbox
+export FAKE_ALL="${ALL_UP/donalabs-cache|running|Up 2 hours (healthy)/donalabs-cache|exited|Exited (137) 3 minutes ago}"
+run_health
+check "stopped container: exit 1 even with every endpoint up" [ "$RC" -eq 1 ]
+check "stopped container: named with its status" grep -qF 'container not running: donalabs-cache (Exited (137) 3 minutes ago)' <<< "$OUT"
+check "stopped container: only that one" [ "$(grep -c 'container not running' <<< "$OUT")" -eq 1 ]
+check "stopped container: does not claim success" not grep -qE 'all [0-9 ]*probed services reachable' <<< "$OUT"
+
+# Missing altogether; a longer name that contains it is not a match.
+new_sandbox
+export FAKE_ALL=$'old-donalabs-app|running|Up 1 hour\ndonalabs-app-2|running|Up 1 hour\n'"${ALL_UP#*$'\n'}"
+run_health
+check "missing container: exit 1" [ "$RC" -eq 1 ]
+check "missing container: named" grep -qF 'container not running: donalabs-app (no such container)' <<< "$OUT"
+
+new_sandbox
+export FAKE_ALL="${ALL_UP%$'\n'*}"
+run_health
+check "service without container_name: looked up as <project>-<service>-1" \
+  grep -qF 'container not running: donalabs-unnamed-1 (no such container)' <<< "$OUT"
+
+new_sandbox
+export FAKE_ALL="${ALL_UP/donalabs-app|running|Up 2 hours/donalabs-app|paused|Up 2 hours (Paused)}"
+run_health
+check "paused container: exit 1" [ "$RC" -eq 1 ]
+
+# A one-shot job (restart "no" or no policy) may be finished or never created.
+new_sandbox
+export FAKE_ALL="$ALL_UP"$'\ndonalabs-init|exited|Exited (0) 2 hours ago'
+run_health
+check "finished one-shot / no restart policy: exit 0" [ "$RC" -eq 0 ]
+
+# A restart loop is reported once, not by both checks.
+new_sandbox
+export FAKE_PS='donalabs-app restarting '
+export FAKE_ALL="${ALL_UP/donalabs-app|running|Up 2 hours/donalabs-app|restarting|Restarting (1) 5 seconds ago}"
+run_health
+check "restart loop: reported once" [ "$(grep -c '✗.*donalabs-app' <<< "$OUT")" -eq 1 ]
+check "restart loop: exit 1" [ "$RC" -eq 1 ]
+# ...and still seen when Compose does not list it (another project).
+export FAKE_PS=""
+run_health
+check "restart loop in another Compose project: exit 1" [ "$RC" -eq 1 ]
+
+# Cannot tell what should be running: announced, endpoints still decide.
+for how in FAKE_CONFIG_FAIL FAKE_ALL_FAIL; do
+  new_sandbox
+  export "$how=1"
+  run_health
+  check "$how: exit 0 when the endpoints are up" [ "$RC" -eq 0 ]
+  check "$how: warns that stopped ones were not checked" grep -q 'stopped or missing ones NOT checked' <<< "$OUT"
+done
+new_sandbox
+: > "$SB/config.yml"
+run_health
+check "empty config: warns instead of passing silently" grep -q 'stopped or missing ones NOT checked' <<< "$OUT"
+
+# The real compose files, resolved by the real Compose: exactly the services
+# with an always-on policy, by container name, and never the yt-dlp tool.
+if docker compose version >/dev/null 2>&1; then
+  R="$WORK/repo"; mkdir -p "$R"
+  cp -R "$REPO/scripts" "$REPO/services" "$REPO/docker-compose.yml" "$REPO/.env.example" "$R/"
+  "$R/scripts/generate-secrets.sh" >/dev/null 2>&1
+  got="$(bash -c '. "$1/scripts/lib.sh"; always_on_containers' _ "$R" | sort)"
+  want="$(grep -hE '^    container_name:' "$REPO"/services/*/docker-compose.yml | awk '{print $2}' | grep -vx donalabs-ytdlp | sort)"
+  check "real compose config: every service container is expected, yt-dlp is not" [ "$got" = "$want" ]
+  check "real compose config: includes Penpot's exporter" grep -qx donalabs-penpot-exporter <<< "$got"
+elif [ "${CI:-}" = "true" ]; then
+  fail "docker compose is required in CI to check the real compose files"
+else
+  echo "  skip  docker compose not found: real compose files not checked"
+fi
 
 echo "health.sh: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

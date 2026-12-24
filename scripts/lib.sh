@@ -232,6 +232,27 @@ DATA_VOLUMES=(
   "donalabs_plausible_event_data"
 )
 
+# Container names that are meant to be up all the time, one per line: every
+# service of the root compose file, with the profiles active in .env, whose
+# restart policy is `always` or `unless-stopped`. One-shot jobs (no policy) and
+# profile-gated tools such as yt-dlp are left out. Fails if Compose cannot
+# resolve the file. The resolved config holds every secret: awk prints names only.
+always_on_containers() {
+  dc config 2>/dev/null | awk '
+    function flush() {
+      if (svc != "" && keep) print (name != "" ? name : project "-" svc "-1")
+      svc = name = ""; keep = 0
+    }
+    { v = $2; gsub(/["\047]/, "", v) }
+    /^name:/ { project = v }
+    /^[^ ]/  { flush(); in_services = ($1 == "services:"); next }
+    !in_services { next }
+    /^  [^ ]/ { flush(); svc = $1; sub(/:$/, "", svc); gsub(/["\047]/, "", svc); next }
+    /^    container_name:/ { name = v }
+    /^    restart:/ { keep = (v == "always" || v == "unless-stopped") }
+    END { flush() }'
+}
+
 # Health probes as "label|url" (checked from the host against published ports).
 health_targets() {
   load_env

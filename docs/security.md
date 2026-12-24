@@ -108,3 +108,6 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
 - Run the platform as an unprivileged operator where possible; the containers
   themselves drop to non-root users where the images support it.
 - Monitor with `./scripts/health.sh` (or wire the endpoints into your uptime tool).
+  The script also exits 1 when a container with no endpoint of its own is down
+  (Penpot's exporter, MCP server or Valkey), which the endpoints alone do not show.
+  It expects the whole stack: a service you stopped on purpose counts as down.

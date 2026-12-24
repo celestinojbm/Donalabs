@@ -18,6 +18,8 @@
 #   env.backup      a copy of .env (SECRETS — keep this backup private!)
 #   MANIFEST.txt    what was captured, ending in "STATUS: COMPLETE" or
 #                   "STATUS: INCOMPLETE"
+# Every backup folder is private to the user who runs this (mode 0700): the
+# dumps and tarballs are as sensitive as the live data.
 #
 # Exit status: 0 when the backup is complete, 1 when it is INCOMPLETE (anything
 # skipped or failed), so cron mail / update.sh notice it. An incomplete backup is
@@ -56,11 +58,33 @@ fi
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 DEST="${DONALABS_ROOT}/backups/${STAMP}"
+umask 077   # nothing below is ever readable by other users, not even briefly
 mkdir -p "$DEST"
 MANIFEST="${DEST}/MANIFEST.txt"
 echo "DonaLabs backup ${STAMP} (UTC)" > "$MANIFEST"
 
 info "backup destination: backups/${STAMP}"
+
+# The folder's own mode is what protects the volume tarballs: the container
+# writes them as root with 0644, and a non-root operator cannot chmod them.
+# Backups taken before folders were private (0755) are closed here too; chmod
+# leaves the mtime, which retention sorts by, alone. Never fatal: a filesystem
+# without Unix modes (exFAT, some NAS mounts) must not stop the backup.
+open_to_others() {  # any group/other bit; spelled out because `-perm /077` is GNU only
+  [ -n "$(find "$1" -prune \( -perm -040 -o -perm -020 -o -perm -010 \
+                            -o -perm -004 -o -perm -002 -o -perm -001 \))" ]
+}
+for d in "${DONALABS_ROOT}/backups"/[0-9]*-[0-9]*/; do
+  d="${d%/}"
+  if [ ! -d "$d" ] || [ -L "$d" ]; then continue; fi
+  open_to_others "$d" || continue
+  chmod go-rwx "$d" 2>/dev/null || true
+  if open_to_others "$d"; then
+    warn "backups/$(basename "$d") is accessible to other users of this host and could not be made private"
+  else
+    info "made backups/$(basename "$d") private (0700)"
+  fi
+done
 
 FAILED=()   # hard errors: always make the backup incomplete
 SKIPPED=()  # missing components: incomplete unless --allow-partial
@@ -163,10 +187,17 @@ echo "STATUS: COMPLETE" >> "$MANIFEST"
 # backup killed mid-run, or one from before the marker existed) or a STATUS other
 # than COMPLETE is not good. Such folders newer than the oldest kept good one
 # stay for inspection; older ones are pruned.
+# A folder this user cannot enter (0700 and made by another one, e.g. a one-off
+# `sudo ./backup.sh`) can be neither judged nor deleted: it is left alone, does
+# not count as kept, and must not fail a backup that is already complete.
 kept=0
 while IFS= read -r d; do
   [ -n "$d" ] || continue
-  d="$(cd "$d" && pwd)"
+  if ! abs="$(cd "$d" 2>/dev/null && pwd)"; then
+    warn "retention skips backups/$(basename "$d"): $(id -un) cannot open it (made by another user, e.g. with sudo?)"
+    continue
+  fi
+  d="$abs"
   if [ "$d" = "$DEST" ]; then kept=$((kept+1)); continue; fi  # never prune this run
   if backup_is_complete "$d" && [ "$kept" -lt "$RETENTION" ]; then
     kept=$((kept+1)); continue

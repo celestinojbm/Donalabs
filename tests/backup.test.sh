@@ -221,6 +221,99 @@ check "restart happens after the volume snapshots" \
   bash -c "[ \$(grep -n '^run ' '$FAKE_LOG' | tail -1 | cut -d: -f1) -lt \$(grep -n '^start ' '$FAKE_LOG' | head -1 | cut -d: -f1) ]"
 rm -rf "$SB"
 
+# --- 8b. backups are private to the operator ----------------------------------
+# The dumps and tarballs hold what .env's keys protect, so other users of the
+# host must not reach them, whatever the umask of the caller (cron, sudo).
+mode() { stat -c %a "$1"; }
+for um in 022 000; do
+  new_sandbox
+  # As the real container does: the tarball is written 0644, ignoring our umask.
+  sed -i 's#^set -euo pipefail$#set -euo pipefail; umask 022#' "$SB/bin/docker"
+  old_umask="$(umask)"; umask "$um"; run_backup; umask "$old_umask"
+  D="$(new_dir)"
+  check "umask $um: exits 0" [ "$RC" -eq 0 ]
+  check "umask $um: backup folder is 0700" [ "$(mode "$D")" = 700 ]
+  check "umask $um: the fake tarball is 0644, so only the folder protects it" \
+    [ "$(mode "$D/donalabs_vaultwarden_data_vol.tar.gz")" = 644 ]
+  check "umask $um: dumps, manifest and env.backup are 0600" \
+    [ -z "$(find "$D" -type f ! -name '*_vol.tar.gz' ! -perm 600)" ]
+  rm -rf "$SB"
+done
+
+# The folder is private from the start, not only once the backup ends.
+new_sandbox
+sed -i "s#^set -euo pipefail\$#set -euo pipefail; stat -c %a \"$SB\"/backups/2*/ >> \"$SB/modes\" 2>/dev/null || true#" "$SB/bin/docker"
+run_backup
+check "folder is 0700 on every docker call" [ "$(sort -u "$SB/modes")" = 700 ]
+rm -rf "$SB"
+
+# Older backups (0755) are closed too, keeping the mtime retention sorts by.
+new_sandbox
+old_backups 2
+mkdir "$SB/backups/notes" "$SB/elsewhere"
+ln -s "$SB/elsewhere" "$SB/backups/20190101-000000"
+chmod 755 "$SB/backups"/2020* "$SB/backups/notes" "$SB/elsewhere"
+before="$(stat -c '%n %Y' "$SB/backups"/2020*)"
+run_backup
+check "old backups: exits 0" [ "$RC" -eq 0 ]
+check "old backups are now 0700" [ "$(stat -c %a "$SB/backups"/2020* | sort -u)" = 700 ]
+check "old backups keep their mtime" [ "$(stat -c '%n %Y' "$SB/backups"/2020*)" = "$before" ]
+check "says which one it closed" grep -q 'made backups/20200101-000000 private' <<< "$OUT"
+check "a folder that is not a backup is left alone" [ "$(mode "$SB/backups/notes")" = 755 ]
+check "a symlink's target is left alone" [ "$(mode "$SB/elsewhere")" = 755 ]
+rm -rf "$SB"
+
+# chmod that does nothing (exFAT, some NAS mounts): warn, do not fail.
+new_sandbox
+old_backups 1
+chmod 755 "$SB/backups"/2020*
+printf '#!/bin/sh\nexit 0\n' > "$SB/bin/chmod"; chmod +x "$SB/bin/chmod"
+run_backup
+check "chmod without effect: backup still exits 0" [ "$RC" -eq 0 ]
+check "chmod without effect: warns" grep -q '20200101-000000 is accessible to other users' <<< "$OUT"
+check "chmod without effect: does not claim it is private" bash -c '! grep -q "made backups/" <<< "$1"' _ "$OUT"
+rm -rf "$SB"
+
+# Same without GNU find: BSD/macOS find rejects `-perm /mode`.
+new_sandbox
+old_backups 1
+chmod 755 "$SB/backups"/2020*
+cat > "$SB/bin/find" <<EOF
+#!/bin/sh
+for a in "\$@"; do case "\$a" in /[0-7][0-7][0-7]) echo "find: -perm: \$a: illegal mode string" >&2; exit 1 ;; esac; done
+exec "$(command -v find)" "\$@"
+EOF
+chmod +x "$SB/bin/find"
+run_backup
+check "BSD find: old backup is closed" [ "$(mode "$SB/backups/20200101-000000")" = 700 ]
+check "BSD find: no find errors" bash -c '! grep -q "illegal mode" <<< "$1"' _ "$OUT"
+rm -rf "$SB"
+
+# A 0700 folder of another user (a one-off `sudo ./backup.sh`) must not fail
+# the later backups, nor stop retention. Mode 000 stands in for "not mine";
+# root ignores modes, so as root the backup runs as nobody.
+new_sandbox
+old_backups 4
+export BACKUP_RETENTION=2
+chmod 000 "$SB/backups/20200101-000000"   # the newest of the old ones
+if [ "$(id -u)" -eq 0 ]; then
+  chown -R 65534:65534 "$SB"
+  set +e
+  OUT="$(PATH="$SB/bin:$PATH" setpriv --reuid 65534 --regid 65534 --clear-groups "$SB/backup.sh" 2>&1)"; RC=$?
+  set -e
+else
+  run_backup
+fi
+check "unreadable old backup: exits 0" [ "$RC" -eq 0 ]
+check "unreadable old backup: reaches the final verdict" grep -q 'backup complete: ' <<< "$OUT"
+check "unreadable old backup: warns which one it skips" grep -q 'retention skips backups/20200101-000000' <<< "$OUT"
+check "unreadable old backup: is left in place" [ -d "$SB/backups/20200101-000000" ]
+check "unreadable old backup: does not use up a retention slot" [ -d "$SB/backups/20200102-000000" ]
+check "unreadable old backup: older ones are still pruned" \
+  [ -z "$(find "$SB/backups" -maxdepth 1 \( -name '20200103*' -o -name '20200104*' \))" ]
+chmod 700 "$SB/backups/20200101-000000"
+rm -rf "$SB"
+
 # --- 9. unknown flags are rejected before doing anything ----------------------
 new_sandbox
 run_backup --consistant

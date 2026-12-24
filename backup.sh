@@ -70,12 +70,16 @@ info "backup destination: backups/${STAMP}"
 # Backups taken before folders were private (0755) are closed here too; chmod
 # leaves the mtime, which retention sorts by, alone. Never fatal: a filesystem
 # without Unix modes (exFAT, some NAS mounts) must not stop the backup.
+open_to_others() {  # any group/other bit; spelled out because `-perm /077` is GNU only
+  [ -n "$(find "$1" -prune \( -perm -040 -o -perm -020 -o -perm -010 \
+                            -o -perm -004 -o -perm -002 -o -perm -001 \))" ]
+}
 for d in "${DONALABS_ROOT}/backups"/[0-9]*-[0-9]*/; do
   d="${d%/}"
   if [ ! -d "$d" ] || [ -L "$d" ]; then continue; fi
-  [ -n "$(find "$d" -prune -perm /077)" ] || continue
+  open_to_others "$d" || continue
   chmod go-rwx "$d" 2>/dev/null || true
-  if [ -n "$(find "$d" -prune -perm /077)" ]; then
+  if open_to_others "$d"; then
     warn "backups/$(basename "$d") is accessible to other users of this host and could not be made private"
   else
     info "made backups/$(basename "$d") private (0700)"
@@ -183,10 +187,17 @@ echo "STATUS: COMPLETE" >> "$MANIFEST"
 # backup killed mid-run, or one from before the marker existed) or a STATUS other
 # than COMPLETE is not good. Such folders newer than the oldest kept good one
 # stay for inspection; older ones are pruned.
+# A folder this user cannot enter (0700 and made by another one, e.g. a one-off
+# `sudo ./backup.sh`) can be neither judged nor deleted: it is left alone, does
+# not count as kept, and must not fail a backup that is already complete.
 kept=0
 while IFS= read -r d; do
   [ -n "$d" ] || continue
-  d="$(cd "$d" && pwd)"
+  if ! abs="$(cd "$d" 2>/dev/null && pwd)"; then
+    warn "retention skips backups/$(basename "$d"): $(id -un) cannot open it (made by another user, e.g. with sudo?)"
+    continue
+  fi
+  d="$abs"
   if [ "$d" = "$DEST" ]; then kept=$((kept+1)); continue; fi  # never prune this run
   if backup_is_complete "$d" && [ "$kept" -lt "$RETENTION" ]; then
     kept=$((kept+1)); continue

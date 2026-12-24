@@ -274,6 +274,46 @@ check "chmod without effect: warns" grep -q '20200101-000000 is accessible to ot
 check "chmod without effect: does not claim it is private" bash -c '! grep -q "made backups/" <<< "$1"' _ "$OUT"
 rm -rf "$SB"
 
+# Same without GNU find: BSD/macOS find rejects `-perm /mode`.
+new_sandbox
+old_backups 1
+chmod 755 "$SB/backups"/2020*
+cat > "$SB/bin/find" <<EOF
+#!/bin/sh
+for a in "\$@"; do case "\$a" in /[0-7][0-7][0-7]) echo "find: -perm: \$a: illegal mode string" >&2; exit 1 ;; esac; done
+exec "$(command -v find)" "\$@"
+EOF
+chmod +x "$SB/bin/find"
+run_backup
+check "BSD find: old backup is closed" [ "$(mode "$SB/backups/20200101-000000")" = 700 ]
+check "BSD find: no find errors" bash -c '! grep -q "illegal mode" <<< "$1"' _ "$OUT"
+rm -rf "$SB"
+
+# A 0700 folder of another user (a one-off `sudo ./backup.sh`) must not fail
+# the later backups, nor stop retention. Mode 000 stands in for "not mine";
+# root ignores modes, so as root the backup runs as nobody.
+new_sandbox
+old_backups 4
+export BACKUP_RETENTION=2
+chmod 000 "$SB/backups/20200101-000000"   # the newest of the old ones
+if [ "$(id -u)" -eq 0 ]; then
+  chown -R 65534:65534 "$SB"
+  set +e
+  OUT="$(PATH="$SB/bin:$PATH" setpriv --reuid 65534 --regid 65534 --clear-groups "$SB/backup.sh" 2>&1)"; RC=$?
+  set -e
+else
+  run_backup
+fi
+check "unreadable old backup: exits 0" [ "$RC" -eq 0 ]
+check "unreadable old backup: reaches the final verdict" grep -q 'backup complete: ' <<< "$OUT"
+check "unreadable old backup: warns which one it skips" grep -q 'retention skips backups/20200101-000000' <<< "$OUT"
+check "unreadable old backup: is left in place" [ -d "$SB/backups/20200101-000000" ]
+check "unreadable old backup: does not use up a retention slot" [ -d "$SB/backups/20200102-000000" ]
+check "unreadable old backup: older ones are still pruned" \
+  [ -z "$(find "$SB/backups" -maxdepth 1 \( -name '20200103*' -o -name '20200104*' \))" ]
+chmod 700 "$SB/backups/20200101-000000"
+rm -rf "$SB"
+
 # --- 9. unknown flags are rejected before doing anything ----------------------
 new_sandbox
 run_backup --consistant

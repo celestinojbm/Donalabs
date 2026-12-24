@@ -52,10 +52,14 @@ if expected="$(always_on_containers)" && [ -n "$expected" ] \
    && all_out="$(docker ps -a --format '{{.Names}}|{{.State}}|{{.Status}}' 2>/dev/null)"; then
   while IFS= read -r name; do
     IFS='|' read -r state status <<< "$(awk -F'|' -v n="$name" '$1 == n { print $2 "|" $3; exit }' <<< "$all_out")"
-    [ "${state:-}" != running ] || continue
+    [ "${state:-}" != running ] || [[ "$status" == *"(unhealthy)"* ]] || continue
     ! grep -q "^${name} (" <<< "$bad" || continue   # already reported above
     rc=1
-    err "container not running: ${name} (${status:-no such container})"
+    if [ "${state:-}" = running ]; then
+      err "container not healthy: ${name} (unhealthy)"
+    else
+      err "container not running: ${name} (${status:-no such container})"
+    fi
   done <<< "$expected"
 else
   warn "could not list the expected containers: stopped or missing ones NOT checked"

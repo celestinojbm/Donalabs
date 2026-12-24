@@ -440,6 +440,16 @@ export FAKE_PS=""
 run_health
 check "restart loop in another Compose project: exit 1" [ "$RC" -eq 1 ]
 
+# Same for unhealthy: a running container of another project, or of this one.
+new_sandbox
+export FAKE_ALL="${ALL_UP/(healthy)/(unhealthy)}"
+run_health
+check "unhealthy in another Compose project: exit 1" [ "$RC" -eq 1 ]
+check "unhealthy in another Compose project: named" grep -qF 'container not healthy: donalabs-cache (unhealthy)' <<< "$OUT"
+export FAKE_PS='donalabs-cache running unhealthy'
+run_health
+check "unhealthy: reported once" [ "$(grep -c '✗.*donalabs-cache' <<< "$OUT")" -eq 1 ]
+
 # Cannot tell what should be running: announced, endpoints still decide.
 for how in FAKE_CONFIG_FAIL FAKE_ALL_FAIL; do
   new_sandbox

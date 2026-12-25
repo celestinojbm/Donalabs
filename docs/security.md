@@ -90,9 +90,15 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
 
 ## Updates & backups
 
-- **Pin versions; update deliberately.** Images are pinned in `.env`. Review
-  upstream release notes before a major bump, then `./update.sh <service>` (it
-  takes a safety backup first).
+- **Pin versions; update deliberately.** Application images, Caddy included, are
+  pinned to an exact version in `.env`; the databases are pinned in the compose
+  files to the release line each service supports (e.g. `postgres:16-alpine`).
+  Review upstream release notes before a major bump, then
+  `./update.sh <service>` (it takes a safety backup first).
+- **Keep Caddy current: it faces the Internet.** Follow its security releases,
+  bump `CADDY_IMAGE_TAG` and run `./scripts/proxy.sh up` (`update.sh` does not
+  touch the proxy). An older `.env` may still say `2-alpine`, which stays at the
+  release first pulled; `./scripts/proxy.sh check` warns about it.
 - **Back up regularly and keep backups private.** `./backup.sh` includes a copy of
   `.env` (with all keys). Store backups somewhere encrypted/off-host; a backup is
   as sensitive as the live platform. Each `backups/<timestamp>/` folder is mode

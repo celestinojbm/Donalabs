@@ -19,6 +19,8 @@
 #     network-facing bind with only local domains (which would publish them)
 #     are refused, a mix warns; the compose file binds Caddy to it, 127.0.0.1
 #     by default;
+#   * a moving CADDY_IMAGE_TAG (2-alpine, latest) warns but never fails; an exact
+#     version or a digest does not;
 #   * settings are read like Compose: shell environment, then .env, then default;
 #   * `up` runs the check first and never reaches Docker when it fails, unless
 #     --force; `validate` passes Caddy the same domains and email as `up`, by
@@ -555,6 +557,34 @@ px bogus
 check "unknown command shows usage" has "usage: ./scripts/proxy.sh {check|up [--force]|down|validate|logs}"
 check "  and fails" [ "$RC" -eq 1 ]
 
+# --- check: CADDY_IMAGE_TAG --------------------------------------------------
+MOVING="is a moving tag"
+for tag in latest alpine 2 2-alpine 2.11 2.11-alpine 2.11.9x "2-alpine@sha256:abc"; do
+  new_sandbox; env_set CADDY_IMAGE_TAG "$tag"
+  px check
+  check "CADDY_IMAGE_TAG=$tag warns" has "CADDY_IMAGE_TAG='$tag' $MOVING"
+  check "  without failing the check" [ "$RC" -eq 0 ]
+done
+digest="sha256:$(printf 'a%.0s' {1..64})"
+for tag in 2.11.9 2.11.9-alpine v2.11.9 2.12.0-beta.1-alpine "2-alpine@$digest" "2.11.9-alpine@$digest"; do
+  new_sandbox; env_set CADDY_IMAGE_TAG "$tag"
+  px check
+  check "CADDY_IMAGE_TAG=$tag does not warn" not has "$MOVING"
+done
+new_sandbox
+px check
+check "unset CADDY_IMAGE_TAG (exact default) does not warn" not has "$MOVING"
+new_sandbox; cp "$REPO/.env.example" "$SB/.env"
+px check
+check ".env.example does not warn about the tag" not has "$MOVING"
+PX_ENV=(CADDY_IMAGE_TAG=2-alpine)
+px check
+check "a moving tag from the shell warns too, as Compose would use it" has "$MOVING"
+new_sandbox; public_env; env_set CADDY_IMAGE_TAG 2-alpine
+px up
+check "up with a moving tag warns" has "$MOVING"
+check "  and still starts Caddy" called "up"
+
 # --- validate ----------------------------------------------------------------
 new_sandbox; public_env; env_set CADDY_IMAGE_TAG "2.10-alpine"
 px validate
@@ -574,7 +604,7 @@ new_sandbox
 px validate
 check "validate with defaults passes the *.localhost domains" called_env "CADDY_OPENWEBUI_DOMAIN=ai.localhost"
 check "  an empty email directive" called_env "CADDY_ACME_EMAIL_DIRECTIVE="
-check "  and the default image" called "caddy:2-alpine"
+check "  and the default image" called "caddy:2.11.9-alpine"
 
 # --- compose: CADDY_ACME_EMAIL -> email directive ----------------------------
 if docker compose version >/dev/null 2>&1; then

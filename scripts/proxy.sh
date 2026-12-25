@@ -27,8 +27,9 @@
 # Caddy's ports 80/443 bind to) that does not match: loopback while a domain is
 # public (nobody could reach it, no certificate), or a network-facing bind while
 # every domain is local (it would publish them: any client can ask for
-# vault.localhost by Host/SNI). Settings are read like Docker Compose reads them:
-# shell environment first, then .env, then the compose default.
+# vault.localhost by Host/SNI). It warns when CADDY_IMAGE_TAG is a moving tag
+# (2-alpine, latest) instead of an exact version. Settings are read like Docker
+# Compose reads them: shell environment first, then .env, then the compose default.
 # =============================================================================
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -44,6 +45,10 @@ PROXY_DOMAINS=(
   "CADDY_N8N_DOMAIN n8n.localhost"
   "CADDY_OPENWEBUI_DOMAIN ai.localhost"
 )
+
+# Caddy version when CADDY_IMAGE_TAG is unset: the default of
+# proxy/docker-compose.yml (tests/image-tags.test.sh keeps them equal).
+CADDY_DEFAULT_TAG="2.11.9-alpine"
 
 # setting KEY [DEFAULT]: the value Compose would use. A variable set in the shell
 # (even empty) wins over .env; an empty result falls back to DEFAULT, as `:-`.
@@ -72,6 +77,12 @@ is_local_host() {
   [[ "$h" == *.localhost ]] && return 0
   [[ "$h" =~ ^127(\.[0-9]+){3}$ ]] && return 0
   return 1
+}
+
+# is_exact_tag TAG: names one release (2.11.9, 2.11.9-alpine) or a digest, not a
+# tag upstream moves (latest, alpine, 2, 2-alpine, 2.11-alpine).
+is_exact_tag() {
+  [[ "$1" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9_.-]+)?$ || "$1" =~ @sha256:[0-9a-f]{64}$ ]]
 }
 
 PROXY_ERRORS=0
@@ -196,6 +207,13 @@ proxy_check() {
     warn "CADDY_ACME_EMAIL is empty: certificates still work, but the CA has no contact for this account"
   fi
 
+  # `up` does not pull a tag this host already has, so a moving one stays at
+  # whatever version it meant on the day it was first pulled.
+  val="$(setting CADDY_IMAGE_TAG "$CADDY_DEFAULT_TAG")"
+  if ! is_exact_tag "$val"; then
+    warn "CADDY_IMAGE_TAG='$val' is a moving tag: Docker keeps the copy it first pulled, so Caddy may be an old release without security fixes. Set an exact version in .env (this repo ships CADDY_IMAGE_TAG=$CADDY_DEFAULT_TAG)"
+  fi
+
   # Public URLs the services build links, cookies and webhooks from.
   local d
   d="${domain_of[CADDY_VAULTWARDEN_DOMAIN]}"
@@ -312,7 +330,7 @@ case "${1:-}" in
     ;;
   validate)
     require_docker
-    tag="$(setting CADDY_IMAGE_TAG 2-alpine)"
+    tag="$(setting CADDY_IMAGE_TAG "$CADDY_DEFAULT_TAG")"
     caddy_env_export
     docker run --rm "${CADDY_ENV_ARGS[@]}" \
       -v "${DONALABS_ROOT}/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \

@@ -140,7 +140,7 @@ curl -fsS http://penpot-frontend:8080/readyz      # -> OK
 docker ps --filter name=donalabs-penpot
 ```
 
-Each healthcheck covers only its own container: the frontend's asks nginx for `/`, not `/readyz`, so a backend failure shows up on `penpot-backend`. The MCP server has no health endpoint, so its check only proves that it still answers HTTP.
+The frontend's healthcheck asks nginx for `/`, not `/readyz`, so a backend failure shows up on `penpot-backend` only. The backend's uses `/readyz`, which also fails when its Postgres is down. The MCP server has no health endpoint, so its check only proves that it still answers HTTP.
 
 ## 10. Troubleshooting
 

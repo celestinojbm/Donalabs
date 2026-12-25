@@ -110,7 +110,10 @@ extra idle memory of a few Alpine Postgres containers is negligible.
 ## 5. Reliability & operations
 
 - **Health checks** on every service (and every database) with `depends_on:
-  condition: service_healthy` so apps wait for their database.
+  condition: service_healthy` so apps wait for their database. CI enforces it for
+  the default stack and Caddy (`tests/healthchecks.test.sh`). A failing check only
+  marks the container `unhealthy` (`./scripts/health.sh` then exits 1): Docker
+  does not restart it.
 - **Restart policy** `unless-stopped` on every container.
 - **Log rotation** via a `json-file` driver capped at 10 MB × 3 files per service.
 - **Backups** are logical (`pg_dump`) for Postgres and volume `tar` snapshots for

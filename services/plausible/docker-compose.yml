@@ -104,6 +104,14 @@ services:
     networks:
       - edge
       - plausible_internal
+    healthcheck:
+      # Same endpoint as scripts/health.sh: 200 only if both databases answer too.
+      # start_period covers the start-up retries (about 3.5 min with the defaults).
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:8000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 4m
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }

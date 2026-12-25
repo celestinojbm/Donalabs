@@ -64,6 +64,9 @@ reconcile the running containers against `main`'s compose definitions.
   (Penpot backend/frontend/exporter/mcp and the Plausible app) intentionally ship
   **no container healthcheck** — they are validated via the HTTP probes above and
   their dependencies' health.
+
+  > **Update (2026-12-25):** those 5 containers now have a healthcheck too, so a
+  > hung one shows as `unhealthy` instead of plain `Up`.
 - `./scripts/health.sh` result: **all probed services reachable.**
 - ¹ Plausible self-healed after one cold-start restart (see §8).
 - ² Penpot backend reached its readiness endpoint (`/readyz` → `OK`) through the

@@ -85,6 +85,21 @@ so a network-facing bind would publish every service. `check` refuses that.
    (`up --force` starts anyway). Caddy obtains and renews certificates
    automatically.
 
+## Updating Caddy
+
+`CADDY_IMAGE_TAG` in `.env` names an exact version. Review the
+[release notes](https://github.com/caddyserver/caddy/releases), bump it, then:
+
+```bash
+./scripts/proxy.sh validate   # check the Caddyfile with the new version
+./scripts/proxy.sh up         # pulls it and recreates the container
+```
+
+`./update.sh` does not touch the proxy. If your `.env` predates the exact version
+and still says `CADDY_IMAGE_TAG=2-alpine`, change it: `up` does not pull a tag
+the host already has, so that Caddy stays at the release it was first pulled at.
+`check` warns about any moving tag.
+
 ### Cal.com note
 
 Cal.com bakes its public URL into the image at build time. To serve it on a real

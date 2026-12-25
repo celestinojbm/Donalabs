@@ -147,7 +147,7 @@ check "backup.sh: no CR reached docker" bash -c "! grep -q \$'\\r' '$FAKE_LOG'"
 check "proxy.sh validate: image tag parsed like Compose" grep -q ' caddy:2.10-alpine caddy validate' "$FAKE_LOG"
 printf 'OTHER=1\n' > "$SB/.env"; : > "$FAKE_LOG"
 ( cd "$SB" && PATH="$SB/bin:$PATH" ./scripts/proxy.sh validate >/dev/null 2>&1 ) || true
-check "proxy.sh validate: default tag when unset" grep -q ' caddy:2-alpine caddy validate' "$FAKE_LOG"
+check "proxy.sh validate: default tag when unset" grep -q ' caddy:2\.11\.9-alpine caddy validate' "$FAKE_LOG"
 unset FAKE_RUNNING FAKE_VOLUMES FAKE_LOG
 
 # --- 4. differential: same fixture through Docker Compose ----------------------

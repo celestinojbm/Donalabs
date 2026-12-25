@@ -133,7 +133,8 @@ donalabs/
 | Create shared network | `./scripts/init-network.sh` (also done by `start.sh`) |
 
 To **upgrade** a service, bump its `*_IMAGE_TAG` in `.env`, review the upstream
-release notes, then run `./update.sh <service>`.
+release notes, then run `./update.sh <service>`. Caddy is a separate project that
+`update.sh` does not touch: bump `CADDY_IMAGE_TAG`, then run `./scripts/proxy.sh up`.
 
 ### Backups
 

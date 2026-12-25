@@ -139,7 +139,7 @@ Other subcommands: `thumb` (thumbnail only), `formats` (list available formats, 
 
 ## 9. Health check
 
-This service has no HTTP endpoint, so it is intentionally **not** probed by `./scripts/health.sh` (that script only checks the port-bound web services). Health here means "the image's runtimes work":
+This service has no HTTP endpoint, so it is intentionally **not** probed by `./scripts/health.sh` (that script checks the port-bound web services and the always-on containers; this one only runs on demand). Health here means "the image's runtimes work":
 
 - **Image `HEALTHCHECK`** runs `yt-dlp --version` (interval 1m, timeout 10s).
 - **Manual smoke test** (verifies all three runtimes):

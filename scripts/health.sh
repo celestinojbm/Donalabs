@@ -5,8 +5,9 @@
 # plus the Docker container health status.
 #
 # Exit status (safe to use from cron or a deploy script):
-#   0  every endpoint answered 2xx/3xx and no container is unhealthy/restarting
-#   1  anything else: an endpoint down or erroring, a container reported
+#   0  every endpoint answered 2xx/3xx, every always-on container is running and
+#      none is unhealthy/restarting
+#   1  anything else: an endpoint down or erroring, a container stopped, missing,
 #      `unhealthy` or stuck `restarting`, no .env, or nothing was probed at all
 #      (a check that checked nothing never reports success)
 #
@@ -41,6 +42,27 @@ fi
 if [ -n "$bad" ]; then
   rc=1
   while IFS= read -r line; do err "container not healthy: $line"; done <<< "$bad"
+fi
+# `compose ps` leaves out containers that are not running, and most have no
+# endpoint below: with Penpot's exporter, MCP server or Valkey down, every probe
+# still answers. So compare what should be up with what is. By container name in
+# `docker ps`, not by Compose project: a service started on its own with
+# `docker compose -f services/<name>/docker-compose.yml` is in another project.
+if expected="$(always_on_containers)" && [ -n "$expected" ] \
+   && all_out="$(docker ps -a --format '{{.Names}}|{{.State}}|{{.Status}}' 2>/dev/null)"; then
+  while IFS= read -r name; do
+    IFS='|' read -r state status <<< "$(awk -F'|' -v n="$name" '$1 == n { print $2 "|" $3; exit }' <<< "$all_out")"
+    [ "${state:-}" != running ] || [[ "$status" == *"(unhealthy)"* ]] || continue
+    ! grep -q "^${name} (" <<< "$bad" || continue   # already reported above
+    rc=1
+    if [ "${state:-}" = running ]; then
+      err "container not healthy: ${name} (unhealthy)"
+    else
+      err "container not running: ${name} (${status:-no such container})"
+    fi
+  done <<< "$expected"
+else
+  warn "could not list the expected containers: stopped or missing ones NOT checked"
 fi
 echo
 echo "== Endpoint probes =="

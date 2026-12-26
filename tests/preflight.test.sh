@@ -177,6 +177,17 @@ else fail "df gets the whole path" "df: $(cat "$WORK/df.log")"; fi
 # --- bash, openssl, curl -------------------------------------------------------
 healthy; S_BASH="3.2"; run
 expect "bash 3.2 in PATH fails" 1 "✗ bash 3.2 in PATH" "need bash 4+" "brew install bash"
+# On macOS that bash 3.2 also runs preflight.sh itself: it has to get to the
+# summary without what bash 4 added. BASH_ENV takes those builtins away.
+cat > "$WORK/bash32.sh" <<'EOF'
+declare()   { case " $* " in *" -A "*) echo "declare: -A: invalid option" >&2; return 2 ;; esac; builtin declare "$@"; }
+mapfile()   { echo "mapfile: command not found" >&2; return 127; }
+readarray() { mapfile; }
+EOF
+healthy; S_BASH="3.2"; SHELL_VARS=("BASH_ENV=$WORK/bash32.sh" VW_HOST_PORT=3000); run
+expect "run by bash 3.2 itself: every check and the summary are printed" 1 \
+  "✗ bash 3.2 in PATH" "CALCOM_HOST_PORT and VW_HOST_PORT are both 3000" "host ports free on" "preflight failed: 2 problem(s)"
+lacks "run by bash 3.2 itself: no shell error" "invalid option"
 healthy; S_BASH="4.0"; run
 expect "bash 4.0 passes" 0 "✓ bash 4.0 (4+ needed)"
 healthy; S_BASH="garbage"; run
@@ -345,6 +356,19 @@ for S_PS2 in $'donalabs-calcom\t127.0.0.1:3000->3000/tcp\nweb\t192.168.1.5:3000-
   healthy; S_PS="$S_PS2"; SHELL_VARS=(BIND_ADDR=0.0.0.0); run
   expect "its own container does not hide another one in the way of 0.0.0.0" 1 "port 3000 (CALCOM_HOST_PORT) is taken by the container 'web'"
 done
+# The same with a program instead of a container (checked on Engine 29.10:
+# recreating the container on 0.0.0.0 fails with "address already in use").
+healthy; listen 127.0.0.1:3000 192.168.1.5:3000; SHELL_VARS=(BIND_ADDR=0.0.0.0)
+S_PS=$'donalabs-calcom\t127.0.0.1:3000->3000/tcp\n'; run
+expect "its own container does not hide a program in the way of 0.0.0.0" 1 \
+  "port 3000 (CALCOM_HOST_PORT) is taken by another program listening on 192.168.1.5" "1 problem(s)"
+lacks "a port in the way is not also called published" "already published"
+healthy; listen 127.0.0.1:3000 :::3000; SHELL_VARS=(BIND_ADDR=0.0.0.0)
+S_PS=$'donalabs-calcom\t127.0.0.1:3000->3000/tcp, [::1]:3000->3000/tcp\n'; run
+expect "its own container alone is not in the way of 0.0.0.0" 0 "already published by this stack: 3000"
+healthy; listen 0.0.0.0:3000 :::3000
+S_PS=$'donalabs-calcom\t0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp\n'; run
+expect "its own container's [::] socket is not another program" 0 "already published by this stack: 3000"
 # With "userland-proxy": false nothing listens: only docker ps knows.
 for p in '0.0.0.0:9001->9001/tcp, [::]:9001->9001/tcp' '443/udp, 127.0.0.1:9000-9001->9000-9001/tcp'; do
   healthy; S_PS=$'donalabs-minio\t'"$p"$'\n'; run

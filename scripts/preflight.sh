@@ -278,7 +278,7 @@ else
   listening="$(listening_ports)"
 fi
 
-declare -A port_var=()
+port_var=()   # port number -> variable. Indexed, not `declare -A`: bash 3.2 must get to the summary
 free="" own=""
 for spec in "${HOST_PORTS[@]}"; do
   IFS=: read -r container var default <<<"$spec"
@@ -292,24 +292,27 @@ for spec in "${HOST_PORTS[@]}"; do
   port_var[$port]="$var"
   [ "$taken_known" -eq 1 ] || continue
 
-  holder=""   # the container publishing it; any other than this service's own wins
+  # The containers publishing it: this service's own (own_addrs: where) or another.
+  holder="" own_addrs=""
   while read -r name addr first last; do
     [ -n "$name" ] && [ "$port" -ge "$first" ] && [ "$port" -le "$last" ] && clashes "$addr" "$bind" || continue
-    holder="$name"
-    [ "$name" = "$container" ] || break
+    if [ "$name" = "$container" ]; then own_addrs+=" $addr "; else holder="$name"; break; fi
   done <<<"$published"
-  if [ "$holder" = "$container" ]; then own+=" $port"; continue; fi
   if [ -n "$holder" ]; then
     problem "port $port ($var) is taken by the container '$holder': stop it, or set another $var in .env"; continue
   fi
   while read -r addr used; do
     [ "$used" = "$port" ] && clashes "$addr" "$bind" || continue
+    # Its own container's sockets do not count (nor a [::] one, which can only
+    # be IPv6-only next to it). One on another address does: BIND_ADDR changed
+    # to 0.0.0.0 and a program holds the port on the LAN address.
+    [ -z "$own_addrs" ] || [[ "$addr" != "::" && "$own_addrs" != *" $addr "* ]] || continue
     holder="$addr"; break
   done <<<"$listening"
   if [ -n "$holder" ]; then
     problem "port $port ($var) is taken by another program listening on $holder (see which: sudo ss -ltnp 'sport = :$port'): stop it, or set another $var in .env"; continue
   fi
-  free+=" $port"
+  if [ -n "$own_addrs" ]; then own+=" $port"; else free+=" $port"; fi
 done
 [ -z "$free" ] || pass "host ports free on $bind:$free"
 [ -z "$own" ] || pass "host ports already published by this stack:$own"

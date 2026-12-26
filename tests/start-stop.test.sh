@@ -171,6 +171,18 @@ bind_case exposed 192.168.1.20 "BIND_ADDR=192.168.1.20"
 bind_case exposed 128.0.0.1    "BIND_ADDR=128.0.0.1"
 bind_case exposed "[::]"       "BIND_ADDR=[::]"
 
+# Open WebUI has no URL setting: its line follows the address it is published on.
+while IFS='>' read -r addr host; do
+  bind_env "BIND_ADDR=$addr"
+  run start.sh
+  check "start, BIND_ADDR=$addr: Open WebUI at $host" has "http://$host:3001"
+done <<'EOF'
+127.0.0.1>localhost
+0.0.0.0>localhost
+192.168.1.20>192.168.1.20
+[::]>[::1]
+EOF
+
 # The shell wins over .env, even when empty, as in Compose.
 bind_env "BIND_ADDR=127.0.0.1"
 export BIND_ADDR=0.0.0.0

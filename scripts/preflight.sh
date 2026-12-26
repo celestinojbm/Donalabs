@@ -22,6 +22,11 @@
 #                        (~27 GB of images + databases + backups), < 10 GB free
 #                        fails (no room for an update or a backup), < 30 GB free
 #                        warns (a first pull of every image needs ~27 GB)
+#   host ports           the six *_HOST_PORT on BIND_ADDR (shell, then .env if
+#                        there is one, then the defaults): each a valid number,
+#                        no two alike, and none taken by another container or
+#                        process. Published by this stack's own container is
+#                        fine, so it can be re-run while the stack is up.
 #
 # Where Docker writes: DockerRootDir (volumes, containers) and, with the
 # containerd image store (the default on a fresh Engine 29+ install),
@@ -32,8 +37,13 @@
 # DOCKER_HOST), its disk cannot be measured from here and only a warning says so.
 #
 # The thresholds come from docs/operational-readiness.md §6–§9 (sizes in GB are
-# 10^9 bytes, as disks are sold). Not checked: free host ports, DNS, 80/443
-# reachability, CPU count.
+# 10^9 bytes, as disks are sold). Not checked: DNS, Caddy's 80/443 (free or
+# reachable), CPU count.
+#
+# Taken ports come from `docker ps` and from the kernel's list of listening
+# sockets (/proc/net/tcp*, Linux only, no root needed). That list does not say
+# whether a [::] listener is IPv6-only; it counts as taking the IPv4 port too,
+# which is what it does by default.
 #
 # Exit status: 0 when nothing failed (warnings allowed), 1 otherwise.
 # =============================================================================
@@ -183,6 +193,129 @@ if [ "$docker_up" -eq 1 ]; then
 else
   caution "RAM and disk not checked: they are read from the Docker daemon"
 fi
+
+# --- host ports the services publish -----------------------------------------
+# "container:variable:default" of every service that publishes one (the same as
+# in services/*/docker-compose.yml; tests/preflight.test.sh compares them).
+HOST_PORTS=(
+  "donalabs-vaultwarden:VW_HOST_PORT:8200"
+  "donalabs-calcom:CALCOM_HOST_PORT:3000"
+  "donalabs-plausible:PLAUSIBLE_HOST_PORT:8210"
+  "donalabs-penpot-frontend:PENPOT_HOST_PORT:9001"
+  "donalabs-n8n:N8N_HOST_PORT:5678"
+  "donalabs-open-webui:OPENWEBUI_HOST_PORT:3001"
+)
+PROC_NET="${DONALABS_PROC_NET:-/proc/net}"   # overridden by the tests
+
+# host_port VAR DEFAULT: as Compose resolves ${VAR:-DEFAULT}: the shell (even
+# empty) wins over .env, and an empty result means the default.
+host_port() {
+  local val=""
+  if [ -n "${!1+x}" ]; then
+    val="${!1}"
+  elif [ -f "$ENV_FILE" ]; then
+    val="$(env_get "$ENV_FILE" "$1")" || val=""
+  fi
+  printf '%s' "${val:-$2}"
+}
+
+# clashes LISTEN_ADDR BIND: a socket on LISTEN_ADDR (IPv4 or ::) stops one on
+# BIND (IPv4).
+clashes() {
+  [ "$1" = "$2" ] || [ "$1" = 0.0.0.0 ] || [ "$1" = "::" ] || [ "$2" = 0.0.0.0 ]
+}
+
+# `docker ps` "NAME<TAB>PORTS" lines -> "NAME ADDR FIRST LAST" per published TCP
+# port (or range). Docker's own [::] sockets are IPv6-only, so they are skipped.
+published_ports() {
+  local name ports entry
+  while IFS=$'\t' read -r name ports; do
+    while [ -n "$ports" ]; do
+      entry="${ports%%, *}"
+      if [ "$entry" = "$ports" ]; then ports=""; else ports="${ports#*, }"; fi
+      [[ "$entry" =~ ^([0-9.]+):([0-9]+)(-([0-9]+))?-\>.*/tcp$ ]] || continue
+      printf '%s %s %s %s\n' "$name" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[4]:-${BASH_REMATCH[2]}}"
+    done
+  done
+}
+
+# Listening TCP sockets -> "ADDR PORT" lines (ADDR an IPv4 address or ::). The
+# kernel prints addresses in hex, byte-swapped on the little-endian machines the
+# images exist for; state 0A is LISTEN. Other IPv6 addresses never clash.
+listening_ports() {
+  local f loc st hex
+  for f in "$PROC_NET/tcp" "$PROC_NET/tcp6"; do
+    [ -r "$f" ] || continue   # no tcp6 when IPv6 is disabled
+    while read -r _ loc _ st _; do
+      [ "$st" = 0A ] || continue
+      hex="${loc%:*}"
+      if [ "$hex" = 00000000000000000000000000000000 ]; then
+        printf ':: %d\n' "0x${loc#*:}"; continue
+      fi
+      hex="${hex#0000000000000000FFFF0000}"   # ::ffff:a.b.c.d
+      [ "${#hex}" -eq 8 ] || continue
+      printf '%d.%d.%d.%d %d\n' "0x${hex:6:2}" "0x${hex:4:2}" "0x${hex:2:2}" "0x${hex:0:2}" "0x${loc#*:}"
+    done < "$f"
+  done
+}
+
+bind="$(bind_addr)"
+# What is already taken can be read only for a local engine and an IPv4 bind.
+taken_known=0 published="" listening=""
+if [ "$docker_up" -eq 0 ]; then
+  caution "host ports: not checked whether they are free (needs the Docker daemon)"
+elif [ -n "$engine_host" ] && [ -n "$this_host" ] && [ "$engine_host" != "$this_host" ]; then
+  caution "host ports: not checked whether they are free: the Docker engine runs on '$engine_host', not on this machine"
+elif ! [[ "$bind" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+  caution "host ports: not checked whether they are free: BIND_ADDR=$bind is not an IPv4 address"
+elif ! ps_out="$(docker ps --format '{{.Names}}{{"\t"}}{{.Ports}}' 2>/dev/null)"; then
+  caution "host ports: not checked whether they are free: docker ps failed"
+elif [ ! -r "$PROC_NET/tcp" ]; then
+  caution "host ports: not checked whether they are free: cannot read $PROC_NET/tcp"
+else
+  taken_known=1
+  published="$(published_ports <<<"$ps_out")"
+  listening="$(listening_ports)"
+fi
+
+port_var=()   # port number -> variable. Indexed, not `declare -A`: bash 3.2 must get to the summary
+free="" own=""
+for spec in "${HOST_PORTS[@]}"; do
+  IFS=: read -r container var default <<<"$spec"
+  port="$(host_port "$var" "$default")"
+  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
+    problem "$var=$port is not a port number (1-65535)"; continue
+  fi
+  if [ -n "${port_var[$port]:-}" ]; then
+    problem "$var and ${port_var[$port]} are both $port: change one of them in .env"; continue
+  fi
+  port_var[$port]="$var"
+  [ "$taken_known" -eq 1 ] || continue
+
+  # The containers publishing it: this service's own (own_addrs: where) or another.
+  holder="" own_addrs=""
+  while read -r name addr first last; do
+    [ -n "$name" ] && [ "$port" -ge "$first" ] && [ "$port" -le "$last" ] && clashes "$addr" "$bind" || continue
+    if [ "$name" = "$container" ]; then own_addrs+=" $addr "; else holder="$name"; break; fi
+  done <<<"$published"
+  if [ -n "$holder" ]; then
+    problem "port $port ($var) is taken by the container '$holder': stop it, or set another $var in .env"; continue
+  fi
+  while read -r addr used; do
+    [ "$used" = "$port" ] && clashes "$addr" "$bind" || continue
+    # Its own container's sockets do not count (nor a [::] one, which can only
+    # be IPv6-only next to it). One on another address does: BIND_ADDR changed
+    # to 0.0.0.0 and a program holds the port on the LAN address.
+    [ -z "$own_addrs" ] || [[ "$addr" != "::" && "$own_addrs" != *" $addr "* ]] || continue
+    holder="$addr"; break
+  done <<<"$listening"
+  if [ -n "$holder" ]; then
+    problem "port $port ($var) is taken by another program listening on $holder (see which: sudo ss -ltnp 'sport = :$port'): stop it, or set another $var in .env"; continue
+  fi
+  if [ -n "$own_addrs" ]; then own+=" $port"; else free+=" $port"; fi
+done
+[ -z "$free" ] || pass "host ports free on $bind:$free"
+[ -z "$own" ] || pass "host ports already published by this stack:$own"
 
 echo
 if [ "$FAILS" -gt 0 ]; then

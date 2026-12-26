@@ -37,9 +37,10 @@ check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name" 
 not() { ! "$@"; }
 
 WORK="$(mktemp -d)"
-SERVER_PID=""
+SERVER_PID="" SERVER2_PID=""
 cleanup() {
   [ -z "$SERVER_PID" ] || kill "$SERVER_PID" 2>/dev/null || true
+  [ -z "$SERVER2_PID" ] || kill "$SERVER2_PID" 2>/dev/null || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -52,7 +53,7 @@ trap cleanup EXIT
 # as "path<TAB>authorization header".
 cat > "$WORK/server.py" <<'PY'
 import http.server, sys
-status_file, port_file = sys.argv[1], sys.argv[2]
+status_file, port_file, bind = sys.argv[1], sys.argv[2], sys.argv[3]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         code = 200
@@ -71,14 +72,14 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
     def log_message(self, *args):
         pass
-srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+srv = http.server.HTTPServer((bind, 0), H)
 with open(port_file + ".tmp", "w") as f:
     f.write(str(srv.server_address[1]))
 import os; os.rename(port_file + ".tmp", port_file)
 srv.serve_forever()
 PY
 : > "$WORK/status"
-python3 -I "$WORK/server.py" "$WORK/status" "$WORK/port" &
+python3 -I "$WORK/server.py" "$WORK/status" "$WORK/port" 127.0.0.1 &
 SERVER_PID=$!
 for _ in $(seq 1 100); do [ -s "$WORK/port" ] && break; sleep 0.05; done
 [ -s "$WORK/port" ] || { echo "  FAIL  local HTTP server did not start"; exit 1; }
@@ -478,6 +479,57 @@ elif [ "${CI:-}" = "true" ]; then
 else
   echo "  skip  docker compose not found: real compose files not checked"
 fi
+
+# --- 8. BIND_ADDR: probes go to the address the ports are published on ----------
+# Docker publishes on BIND_ADDR only, so with a LAN address nothing answers on
+# 127.0.0.1. 127.0.0.2 plays that address: a second server listens only there.
+unset BIND_ADDR   # the runner's own value must not leak in
+python3 -I "$WORK/server.py" "$WORK/status" "$WORK/port2" 127.0.0.2 &
+SERVER2_PID=$!
+for _ in $(seq 1 100); do [ -s "$WORK/port2" ] && break; sleep 0.05; done
+if [ -s "$WORK/port2" ]; then
+  PORT2="$(cat "$WORK/port2")"
+  : > "$WORK/status"
+  new_sandbox
+  sed -i "s/=$PORT\$/=$PORT2/" "$SB/.env"
+  run_health
+  check "control: ports published elsewhere are down on 127.0.0.1" [ "$RC" -eq 1 ]
+  echo "BIND_ADDR=127.0.0.2" >> "$SB/.env"
+  run_health
+  check "specific BIND_ADDR: exit 0" [ "$RC" -eq 0 ]
+  check "specific BIND_ADDR: all six probed there" [ "$(grep -c "200 .*http://127.0.0.2:$PORT2/" <<< "$OUT")" -eq 6 ]
+  export http_proxy="http://127.0.0.1:$DEAD_PORT" no_proxy=localhost,127.0.0.1
+  run_health
+  check "specific BIND_ADDR: an http_proxy is not used" [ "$RC" -eq 0 ]
+  unset http_proxy no_proxy
+else
+  fail "second local HTTP server (127.0.0.2) did not start"
+fi
+
+new_sandbox
+echo "BIND_ADDR=0.0.0.0" >> "$SB/.env"
+run_health
+check "BIND_ADDR=0.0.0.0: probed on 127.0.0.1, exit 0" [ "$RC" -eq 0 ]
+
+# target_host LINE: the host of every probe with LINE in .env (one if they agree).
+target_host() {
+  printf '%s\n' "$1" > "$SB/.env"
+  bash -c '. "$1/scripts/lib.sh"; health_targets' _ "$SB" | sed -E 's#^[^|]*\|http://(.*):[0-9]+/.*#\1#' | sort -u
+}
+while IFS='>' read -r line want; do
+  check "'$line' is probed at $want" [ "$(target_host "$line")" = "$want" ]
+done <<'EOF'
+>127.0.0.1
+BIND_ADDR=>127.0.0.1
+BIND_ADDR=0.0.0.0>127.0.0.1
+BIND_ADDR="192.168.1.20" # LAN>192.168.1.20
+BIND_ADDR=[::]>[::1]
+BIND_ADDR=::>[::1]
+BIND_ADDR=[::1]>[::1]
+BIND_ADDR=fd00::5>[fd00::5]
+EOF
+check "a BIND_ADDR in the shell wins over .env" \
+  [ "$(BIND_ADDR=192.168.1.20 target_host BIND_ADDR=127.0.0.1)" = 192.168.1.20 ]
 
 echo "health.sh: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

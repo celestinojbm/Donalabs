@@ -157,6 +157,19 @@ bind_is_local() {
   [[ "$1" =~ ^127(\.[0-9]{1,3}){3}$ || "$1" == "::1" || "$1" == "[::1]" ]]
 }
 
+# probe_host ADDR: the host to use in a URL that reaches, from this machine, a
+# port bound to ADDR. Docker publishes on that address only: with a LAN address
+# nothing listens on 127.0.0.1. A wildcard address also covers loopback.
+probe_host() {
+  case "$1" in
+    0.0.0.0)   echo 127.0.0.1 ;;
+    ::|"[::]") echo "[::1]" ;;
+    "["*)      printf '%s\n' "$1" ;;
+    *:*)       printf '[%s]\n' "$1" ;;
+    *)         printf '%s\n' "$1" ;;
+  esac
+}
+
 # Say so before publishing the services outside this host. Only a warning:
 # BIND_ADDR is a supported setting (a LAN behind its own firewall).
 warn_if_exposed() {
@@ -253,15 +266,17 @@ always_on_containers() {
     END { flush() }'
 }
 
-# Health probes as "label|url" (checked from the host against published ports).
+# Health probes as "label|url" (checked from the host against published ports,
+# on the address BIND_ADDR publishes them on).
 health_targets() {
+  local host; host="$(probe_host "$(bind_addr)")"   # before load_env, which hides a shell override
   load_env
   cat <<EOF
-vaultwarden|http://127.0.0.1:${VW_HOST_PORT:-8200}/alive
-calcom|http://127.0.0.1:${CALCOM_HOST_PORT:-3000}/auth/login
-plausible|http://127.0.0.1:${PLAUSIBLE_HOST_PORT:-8210}/api/health
-penpot|http://127.0.0.1:${PENPOT_HOST_PORT:-9001}/readyz
-n8n|http://127.0.0.1:${N8N_HOST_PORT:-5678}/healthz
-open-webui|http://127.0.0.1:${OPENWEBUI_HOST_PORT:-3001}/health
+vaultwarden|http://${host}:${VW_HOST_PORT:-8200}/alive
+calcom|http://${host}:${CALCOM_HOST_PORT:-3000}/auth/login
+plausible|http://${host}:${PLAUSIBLE_HOST_PORT:-8210}/api/health
+penpot|http://${host}:${PENPOT_HOST_PORT:-9001}/readyz
+n8n|http://${host}:${N8N_HOST_PORT:-5678}/healthz
+open-webui|http://${host}:${OPENWEBUI_HOST_PORT:-3001}/health
 EOF
 }

@@ -29,7 +29,7 @@ Each service has its own detailed guide under [`services/<name>/README.md`](serv
 ## Quick start
 
 ```bash
-# 0. Check this host can run the stack (read-only: Docker, Compose, RAM, disk, tools)
+# 0. Check this host can run the stack (read-only: Docker, Compose, RAM, disk, ports, tools)
 ./scripts/preflight.sh
 
 # 1. Generate the environment file and all secrets
@@ -59,7 +59,10 @@ store, the default on a fresh Engine 29+, `/var/lib/containerd`, where the image
 go: ~27 GB alone; 100 GB+ once backups accumulate), plus `bash` 4+, `openssl` and
 `curl` for the scripts. See
 [docs/operational-readiness.md §9](docs/operational-readiness.md).
-`./scripts/preflight.sh` checks all of this and exits 1 if something falls short.
+`./scripts/preflight.sh` checks all of this, and that no other program or
+container holds the ports the services publish (`BIND_ADDR` and the
+`*_HOST_PORT` in `.env`, or their defaults), and exits 1 if something falls short.
+After editing them in `.env`, run it again before `./start.sh`.
 
 ---
 
@@ -121,7 +124,7 @@ donalabs/
 
 | Task | Command |
 |---|---|
-| Check the host (read-only) | `./scripts/preflight.sh` (Docker 24+, Compose 2.20+, RAM, disk for Docker data and images, bash 4+, openssl, curl; exit 1 on a failure, warnings only print) |
+| Check the host (read-only) | `./scripts/preflight.sh` (Docker 24+, Compose 2.20+, RAM, disk for Docker data and images, free host ports, bash 4+, openssl, curl; exit 1 on a failure, warnings only print) |
 | Start all (or a subset) | `./start.sh` · `./start.sh n8n vaultwarden` (refuses a `.env` that still holds a `GENERATE` placeholder; `update.sh` too) |
 | Stop (keep data) | `./stop.sh` · `./stop.sh --down` (remove containers, keep volumes; refuses `-v`/`--volumes`) |
 | Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates) |

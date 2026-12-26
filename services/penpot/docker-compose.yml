@@ -29,6 +29,14 @@ services:
       PENPOT_HTTP_SERVER_MAX_MULTIPART_BODY_SIZE: "367001600"
       # Disable the frontend's IPv6 nginx listener on hosts/bridges without IPv6.
       PENPOT_DISABLE_IPV6_LISTEN: ${PENPOT_DISABLE_IPV6_LISTEN:-true}
+    healthcheck:
+      # nginx's own page, not /readyz: that one is proxied to the backend, which
+      # has its own check, and would blame this container for a backend failure.
+      test: ["CMD", "curl", "-fsS", "-m", "5", "-o", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
@@ -71,6 +79,13 @@ services:
       PENPOT_SMTP_USERNAME: ${PENPOT_SMTP_USER:-}
       PENPOT_SMTP_PASSWORD: ${PENPOT_SMTP_PASSWORD:-}
       PENPOT_SMTP_TLS: "true"
+    healthcheck:
+      # JVM start + database migrations: give it time on a first start.
+      test: ["CMD", "curl", "-fsS", "-m", "5", "-o", "/dev/null", "http://127.0.0.1:6060/readyz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 150s
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
@@ -89,6 +104,12 @@ services:
       # internal address of the frontend, used by the headless renderer
       PENPOT_PUBLIC_URI: http://penpot-frontend:8080
       PENPOT_REDIS_URI: redis://penpot-valkey/0
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-m", "5", "-o", "/dev/null", "http://127.0.0.1:6061/readyz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
@@ -99,6 +120,14 @@ services:
     restart: unless-stopped
     networks:
       - penpot_internal
+    healthcheck:
+      # No health endpoint upstream, and /mcp and /sse open sessions. Without -f any
+      # HTTP answer (a 404 here) passes: it shows the server is not hung or down.
+      test: ["CMD", "curl", "-sS", "-m", "5", "-o", "/dev/null", "http://127.0.0.1:4401/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }

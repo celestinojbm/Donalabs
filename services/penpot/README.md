@@ -136,9 +136,11 @@ curl -fsS http://127.0.0.1:9001/readyz            # -> OK
 # From a container on donalabs_edge
 curl -fsS http://penpot-frontend:8080/readyz      # -> OK
 
-# Container-level status (Postgres and Valkey have compose healthchecks)
+# Container-level status (all six containers have compose healthchecks)
 docker ps --filter name=donalabs-penpot
 ```
+
+The frontend's healthcheck asks nginx for `/`, not `/readyz`, so a backend failure shows up on `penpot-backend` only. The backend's uses `/readyz`, which also fails when its Postgres is down. The MCP server has no health endpoint, so its check only proves that it still answers HTTP.
 
 ## 10. Troubleshooting
 

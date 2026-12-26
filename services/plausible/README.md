@@ -159,6 +159,8 @@ Or hit the endpoint directly:
 curl -fsS http://localhost:8210/api/health
 ```
 
+The container's own healthcheck uses the same endpoint, so `donalabs-plausible` also turns `unhealthy` when Postgres or ClickHouse is down.
+
 ## 10. Troubleshooting
 
 - **Dashboard won't come up / restart loops:** the app waits for both databases to report healthy (`depends_on: service_healthy`). Check `docker compose logs plausible_db plausible_events_db` first.

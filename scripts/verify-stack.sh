@@ -48,7 +48,7 @@ PEERS=(
 # What the compose file declares for the always-on services (same rule as
 # always_on_containers in lib.sh), one fact per line:
 #   container NAME · net NAME NETWORK · vol NAME VOLUME TARGET
-#   private NETWORK · shared NETWORK (external: true)
+#   private NETWORK · shared NETWORK (external: true), only if one of them uses it
 # The resolved config holds every secret: awk prints only names and paths.
 declared_stack() {
   dc config 2>/dev/null | awk '
@@ -58,7 +58,7 @@ declared_stack() {
       if (svc != "" && keep) {
         c = (name != "" ? name : project "-" svc "-1")
         out[++o] = "container " c
-        for (i = 1; i <= nn; i++) { out[++o] = "net " c; ref[o] = "networks" SUBSEP nets[i] }
+        for (i = 1; i <= nn; i++) { out[++o] = "net " c; ref[o] = "networks" SUBSEP nets[i]; used[nets[i]] = 1 }
         for (i = 1; i <= nv; i++) if (vtype[i] == "volume") {
           out[++o] = "vol " c; ref[o] = "volumes" SUBSEP vsrc[i]; tail[o] = " " vdst[i]
         }
@@ -90,7 +90,7 @@ declared_stack() {
     END {
       flush()
       for (i = 1; i <= o; i++) print out[i] (i in ref ? " " real[ref[i]] tail[i] : "")
-      for (i = 1; i <= no; i++) print (ext[order[i]] ? "shared " : "private ") real["networks", order[i]]
+      for (i = 1; i <= no; i++) if (order[i] in used) print (ext[order[i]] ? "shared " : "private ") real["networks", order[i]]
     }'
 }
 

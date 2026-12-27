@@ -53,7 +53,8 @@ if need docker jq; then
          (.networks | keys[] | "net \($s.container_name) \($c.networks[.].name)"),
          (.volumes // [] | .[] | select(.type == "volume")
           | "vol \($s.container_name) \($c.volumes[.source].name) \(.target)")),
-      (.networks[] | "\(if .external then "shared" else "private" end) \(.name)")' | sort)"
+      ([.services[] | select(.restart == "always" or .restart == "unless-stopped") | .networks | keys[]]
+       | unique[] | $c.networks[.] | "\(if .external then "shared" else "private" end) \(.name)")' | sort)"
   if [ -n "$want" ] && [ "$want" = "$got" ]; then
     pass "reads every container, network and volume of the real stack ($(wc -l <<< "$got") facts)"
   else
@@ -107,9 +108,11 @@ services:
   oneshot:
     container_name: donalabs-oneshot
     networks:
-      app_internal: null
+      default: null
     restart: "no"
 networks:
+  default:
+    name: donalabs_default
   app_internal:
     name: donalabs_app_internal
   edge:
@@ -174,6 +177,11 @@ expect "another project on the shared network is listed, not a failure" 0 "also 
 
 : > "$SB/nostats"; run
 expect "docker stats failing only warns" 0 "docker stats failed"
+
+# With COMPOSE_PROFILES=tools the config also declares yt-dlp's own network, which
+# normally does not exist and has no database on it.
+if [[ "$OUT" != *donalabs_default* ]]; then pass "ignores a network only a one-shot job uses"
+else fail "ignores a network only a one-shot job uses" "$OUT"; fi
 
 # --- 3. each mismatch fails --------------------------------------------------
 new_sandbox; echo "net custom_edge" >> "$SB/c/donalabs-db-1"; run

@@ -36,6 +36,8 @@ fail() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; [ -z "${2:-}" ] || printf
 check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name" "command: $*"; fi; }
 not() { ! "$@"; }
 
+unset BIND_ADDR   # every probe follows it: the runner's own value must not leak in
+
 WORK="$(mktemp -d)"
 SERVER_PID="" SERVER2_PID=""
 cleanup() {
@@ -483,7 +485,6 @@ fi
 # --- 8. BIND_ADDR: probes go to the address the ports are published on ----------
 # Docker publishes on BIND_ADDR only, so with a LAN address nothing answers on
 # 127.0.0.1. 127.0.0.2 plays that address: a second server listens only there.
-unset BIND_ADDR   # the runner's own value must not leak in
 python3 -I "$WORK/server.py" "$WORK/status" "$WORK/port2" 127.0.0.2 &
 SERVER2_PID=$!
 for _ in $(seq 1 100); do [ -s "$WORK/port2" ] && break; sleep 0.05; done

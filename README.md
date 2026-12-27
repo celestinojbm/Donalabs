@@ -107,7 +107,7 @@ donalabs/
 │   (each has its own docker-compose.yml and README.md)
 ├── design-system/        # shared UI component library + showcase app
 ├── proxy/                # optional Caddy reverse proxy (HTTPS)
-├── scripts/             # generate-secrets, health, restore, proxy, lib, ...
+├── scripts/             # generate-secrets, health, verify-stack, restore, proxy, lib, ...
 ├── tests/               # script tests (run.sh, *.test.sh, fakes/docker)
 ├── backups/             # timestamped backups (git-ignored)
 ├── docs/                # architecture, consuming, security
@@ -132,6 +132,7 @@ donalabs/
 | Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) |
 | Seal a backup for off-host storage | `./scripts/backup-seal.sh keygen` (once: passphrase file) · `seal backups/<timestamp>` · `seal --latest` (newest complete one) · `verify FILE` · `unseal FILE` (back into `backups/`, ready for `restore.sh`) |
 | Health check | `./scripts/health.sh` (exit 1 if an endpoint does not answer, or an always-on container is stopped, missing, unhealthy or restarting, including those with no endpoint, such as Penpot's exporter) |
+| Verify the wiring (read-only) | `./scripts/verify-stack.sh` (exit 1 if a running container is not on exactly its declared networks, an outside container is on a private one, a declared volume is not mounted, or a service does not answer n8n by name; expects the whole stack; also prints one `docker stats` sample) |
 | Reverse proxy (HTTPS) | `./scripts/proxy.sh check` (checks the `CADDY_*` domains, bind address, email, public URLs and, for public n8n/Penpot, Secure session cookies and `N8N_PROTOCOL=https` in `.env`) · `up` (checks first; `--force` to skip) · `down` · `validate` |
 | Create shared network | `./scripts/init-network.sh` (also done by `start.sh`) |
 

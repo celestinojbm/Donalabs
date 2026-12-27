@@ -295,6 +295,8 @@ publicly) bring up Caddy with real domains and `CADDY_ACME_EMAIL`.
 
 *Generated from a real validation run. To re-establish this baseline later, repeat
 the flow: `./scripts/preflight.sh` (checks the host against §9 before anything is
-pulled) → `./scripts/generate-secrets.sh` → `./start.sh` → `./scripts/health.sh`,
-then verify volumes, cross-service DNS, and `docker stats`, and re-run the design
-system's `install → typecheck → lint → build`.*
+pulled) → `./scripts/generate-secrets.sh` → `./start.sh` → `./scripts/health.sh` →
+`./scripts/verify-stack.sh` (volumes of §4, network isolation and cross-service DNS
+of §5, `docker stats` of §6). For persistence, reboot the host, run the last two
+again and check that your data is still there: a mounted volume does not prove it.
+Then re-run the design system's `install → typecheck → lint → build`.*

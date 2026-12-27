@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
 # DonaLabs — health check
-# Probes each service's health endpoint on its published port and prints a table
+# Probes each service's health endpoint on its published port (at BIND_ADDR, or
+# loopback when that is a wildcard such as 0.0.0.0) and prints a table
 # plus the Docker container health status.
 #
 # Exit status (safe to use from cron or a deploy script):
@@ -76,7 +77,9 @@ while IFS='|' read -r label url; do
   # No -f: with it curl exits 22 on 4xx/5xx AFTER printing the code, and a
   # `|| echo 000` fallback then glued "000" onto it ("503000"). Without -f the
   # exit status only means "no HTTP answer", and -w then prints 000 by itself.
-  code="$(curl -sS -o /dev/null -m 5 -w '%{http_code}' "$url" 2>/dev/null)" || true
+  # --noproxy: these are this host's own ports, and an http_proxy whose no_proxy
+  # lists only localhost would otherwise be asked for a LAN BIND_ADDR.
+  code="$(curl -sS --noproxy '*' -o /dev/null -m 5 -w '%{http_code}' "$url" 2>/dev/null)" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
   # any 2xx/3xx counts as reachable (some apps redirect the health path)
   case "$code" in

@@ -38,6 +38,8 @@ if bind_is_local "$BIND"; then
 else
   info "Access URLs (ports bound to $BIND: reachable from the network):"
 fi
+OWUI_HOST="$(probe_host "$BIND")"   # the only URL below with no setting of its own
+[ "$OWUI_HOST" != 127.0.0.1 ] || OWUI_HOST=localhost
 load_env
 cat <<EOF
   Vaultwarden (passwords)   ${VW_DOMAIN:-http://localhost:8200}
@@ -45,7 +47,7 @@ cat <<EOF
   Plausible   (analytics)   ${PLAUSIBLE_BASE_URL:-http://localhost:8210}
   Penpot      (design)      ${PENPOT_PUBLIC_URI:-http://localhost:9001}
   n8n         (automation)  ${N8N_WEBHOOK_URL:-http://localhost:5678/}
-  Open WebUI  (AI)          http://localhost:${OPENWEBUI_HOST_PORT:-3001}
+  Open WebUI  (AI)          http://${OWUI_HOST}:${OPENWEBUI_HOST_PORT:-3001}
 
   Health check:  ./scripts/health.sh
   yt-dlp:        ./services/ytdlp/ytdlp.sh help

@@ -44,6 +44,12 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   `./update.sh` warn before starting anything: every service is then served over
   plain HTTP, and Docker's published ports usually bypass host firewalls such as
   `ufw`. It is only a warning, and a direct `docker compose up` does not show it.
+  With one specific address (e.g. `192.168.1.20`) the ports answer only there, not
+  on `localhost`: `./scripts/health.sh` probes that address, and the public URLs
+  in `.env` (`VW_DOMAIN`, `PENPOT_PUBLIC_URI`...) must be changed to match.
+  Cal.com is the exception: its published image only works at
+  `http://localhost:3000`, so it needs a rebuilt image
+  ([Cal.com README](../services/calcom/README.md)), even if its probe answers.
 - **Databases are private.** They sit on per-service internal networks and never
   join `donalabs_edge`, so no other project (or attacker on the edge) can reach
   them directly.

@@ -216,6 +216,10 @@ None block operation. Recorded for future hardening:
    This is the test allowance being small relative to ~27 GB of images, not a
    stack defect. It leaves no room for backups or image updates on *this* host.
    **💡 PRODUCTION:** provision the disk in §9.
+
+   > **Update (2026-12-28):** `./scripts/health.sh` now watches free disk space
+   > on a running host: it warns under 10 GB and exits 1 under 2 GB (this run's
+   > ~1.8 GB would have failed it).
 2. **Plausible cold-start restart (cosmetic).** On a host reboot, Docker's
    `restart: unless-stopped` policy does **not** honor `depends_on: service_healthy`
    ordering, so the Plausible app can start before its Postgres/ClickHouse are

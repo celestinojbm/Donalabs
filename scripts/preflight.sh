@@ -55,7 +55,7 @@ MIN_COMPOSE_MAJOR=2 MIN_COMPOSE_MINOR=20
 MIN_RAM_MIB=7168        # 7 GiB: below this, the documented 8 GB minimum is not met
 OK_RAM_MIB=15360        # 15 GiB: a 16 GB machine reports a bit under 16 GiB
 MIN_DISK_GB=60
-MIN_FREE_GB=10
+MIN_FREE_GB=$DISK_MIN_FREE_GB   # lib.sh: health.sh warns below the same
 OK_FREE_GB=30
 
 FAILS=0 WARNS=0
@@ -132,12 +132,9 @@ fi
 # The engine's view is what the containers get, also when it runs in a VM
 # (Docker Desktop), where the host's own RAM and disk would mislead.
 if [ "$docker_up" -eq 1 ]; then
-  # One field per line, DockerRootDir last: a path may hold spaces.
-  mem_bytes="" engine_host="" drivers="" secopts="" root_dir=""
-  if info="$(docker info --format '{{.MemTotal}}{{"\n"}}{{.Name}}{{"\n"}}{{range .DriverStatus}}{{index . 1}} {{end}}{{"\n"}}{{range .SecurityOptions}}{{.}} {{end}}{{"\n"}}{{.DockerRootDir}}' 2>/dev/null)"; then
-    { IFS= read -r mem_bytes; IFS= read -r engine_host; IFS= read -r drivers
-      IFS= read -r secopts; IFS= read -r root_dir; } <<<"$info" || true
-  fi
+  mem_bytes="" engine_host=""
+  info="$(docker info --format "$DOCKER_INFO_FORMAT" 2>/dev/null)" || info=""
+  { IFS= read -r mem_bytes; IFS= read -r engine_host; } <<<"$info" || true
 
   if ! [[ "$mem_bytes" =~ ^[0-9]+$ ]]; then
     caution "RAM not checked: docker info did not report it (8 GB minimum, 16 GB comfortable)"
@@ -152,14 +149,6 @@ if [ "$docker_up" -eq 1 ]; then
     fi
   fi
 
-  # `df -P` of DIR -> DF_DEV DF_SIZE_KB DF_AVAIL_KB; 1 if DIR cannot be measured.
-  # Columns: filesystem, 1024-blocks, used, available, capacity, mount.
-  df_of() {
-    local line
-    line="$(df -Pk -- "$1" 2>/dev/null | tail -n 1)" || return 1
-    read -r DF_DEV DF_SIZE_KB _ DF_AVAIL_KB _ <<<"$line" || true
-    [[ "${DF_SIZE_KB:-}" =~ ^[0-9]+$ && "${DF_AVAIL_KB:-}" =~ ^[0-9]+$ ]]
-  }
   judge_disk() {   # LABEL DIR SIZE_KB AVAIL_KB
     local size_gb=$(( $3 * 1024 / 1000000000 )) free_gb=$(( $4 * 1024 / 1000000000 ))
     local where="disk for $1 ($2): ${size_gb} GB, ${free_gb} GB free"
@@ -175,20 +164,12 @@ if [ "$docker_up" -eq 1 ]; then
   }
 
   this_host="$(uname -n 2>/dev/null || true)"
-  if [ -n "$engine_host" ] && [ -n "$this_host" ] && [ "$engine_host" != "$this_host" ]; then
-    caution "disk not checked: the Docker engine runs on '$engine_host', not on this machine ($this_host): Docker Desktop's VM or a remote engine needs ${MIN_DISK_GB}+ GB there"
-  elif [ -z "$root_dir" ] || ! df_of "$root_dir"; then
-    caution "disk not checked: cannot measure Docker's data directory${root_dir:+ ($root_dir)} from here (on Docker Desktop, give its VM ${MIN_DISK_GB}+ GB)"
+  if disks="$(docker_disks "$info")"; then
+    while IFS='|' read -r label size_kb avail_kb _ dir; do
+      judge_disk "$label" "$dir" "$size_kb" "$avail_kb"
+    done <<<"$disks"
   else
-    root_dev="$DF_DEV $DF_SIZE_KB"
-    judge_disk "Docker data" "$root_dir" "$DF_SIZE_KB" "$DF_AVAIL_KB"
-    # Containerd image store on the system containerd: the images go to its
-    # root. Judge it too when it is another filesystem.
-    ctd_root="${DONALABS_CONTAINERD_ROOT:-/var/lib/containerd}"
-    if [[ " $drivers" == *" io.containerd.snapshotter"* && " $secopts" != *" name=rootless"* ]] \
-       && df_of "$ctd_root" && [ "$DF_DEV $DF_SIZE_KB" != "$root_dev" ]; then
-      judge_disk "images" "$ctd_root" "$DF_SIZE_KB" "$DF_AVAIL_KB"
-    fi
+    caution "disk not checked: $disks (on Docker Desktop's VM or a remote engine, give it ${MIN_DISK_GB}+ GB there)"
   fi
 else
   caution "RAM and disk not checked: they are read from the Docker daemon"

@@ -6,7 +6,7 @@
 # bug this guards against lives in how curl reports codes and exit statuses:
 # `curl -f ... -w '%{http_code}' || echo 000` printed "503000" / "000000".
 # Docker is a small stub local to this test (`compose ps`, `compose config`,
-# `ps -a` and `exec`); section 7 also reads the repo's compose files with the
+# `ps -a`, `info` and `exec`), and so is `df`; section 7 also reads the repo's compose files with the
 # real `docker compose config` (client side, no daemon).
 #
 # Needs python3 (preinstalled on the GitHub ubuntu runners). Locally it is
@@ -138,7 +138,12 @@ YML
   cat > "$SB/bin/docker" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
-  info) exit 0 ;;
+  # `docker info --format ...`: RAM, engine host, driver status, security
+  # options, data root. FAKE_ENGINE: the engine host; FAKE_INFO_FAIL: no answer.
+  info)
+    [ "${2:-}" = --format ] || exit 0
+    [ -z "${FAKE_INFO_FAIL:-}" ] || exit 1
+    printf '%s\n' 16000000000 "${FAKE_ENGINE:-$(uname -n)}" "${FAKE_DRIVERS:-extfs true}" "name=seccomp" "/fake/docker data" ;;
   compose)
     [ "${2:-}" = "version" ] && { echo "Docker Compose version v2-stub"; exit 0; }
     if [ "${2:-}" = "ps" ]; then
@@ -178,6 +183,22 @@ case "${1:-}" in
   *) echo "docker stub: unsupported: $*" >&2; exit 1 ;;
 esac
 SH
+  # df stub: `df -Pk -- DIR`. Each FAKE_DF* is "DEVICE SIZE_GB FREE_MB" or "FAIL".
+  cat > "$SB/bin/df" <<'SH'
+#!/usr/bin/env bash
+case "${*: -1}" in
+  "/fake/docker data") spec="$FAKE_DF" ;;
+  /fake/containerd)    spec="$FAKE_DF_CTD" ;;
+  *) echo "${*: -1}" >> "$(dirname "$0")/../df.backups"; spec="$FAKE_DF_BACKUPS" ;;
+esac
+[ "$spec" != FAIL ] || { echo "df: no such directory" >&2; exit 1; }
+read -r dev size free <<< "$spec"
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "$dev $(( (size * 1000000000 + 1023) / 1024 )) 1 $(( (free * 1000000 + 1023) / 1024 )) 1% /"
+SH
+  chmod +x "$SB/bin/df"
+  export DONALABS_CONTAINERD_ROOT=/fake/containerd FAKE_ENGINE="" FAKE_INFO_FAIL="" FAKE_DRIVERS=""
+  export FAKE_DF="/dev/sda1 250 120000" FAKE_DF_CTD="/dev/sda1 250 120000" FAKE_DF_BACKUPS="/dev/sda1 250 120000"
   mkdir -p "$SB/cbin/empty"
   printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/curl.argv"\nexec %s "$@"\n' \
     "$SB" "$(command -v curl)" > "$SB/cbin/curl"
@@ -531,6 +552,82 @@ BIND_ADDR=fd00::5>[fd00::5]
 EOF
 check "a BIND_ADDR in the shell wins over .env" \
   [ "$(BIND_ADDR=192.168.1.20 target_host BIND_ADDR=127.0.0.1)" = 192.168.1.20 ]
+
+# --- 9. disk space -------------------------------------------------------------
+# disk_out: the lines of the disk section only.
+disk_out() { sed -n '/== Disk space ==/,/== Open WebUI/p' <<< "$OUT"; }
+SNAP="io.containerd.snapshotter.v1"
+
+new_sandbox
+run_health
+check "disk fine: exit 0" [ "$RC" -eq 0 ]
+check "disk fine: free space shown, path with a space whole" \
+  grep -qF '✓ disk for Docker data (/fake/docker data): 120.0 GB free of 250 GB' <<< "$OUT"
+check "disk fine: one filesystem, one line" [ "$(grep -c 'disk for' <<< "$OUT")" -eq 1 ]
+check "disk fine: no cleanup advice" not grep -q 'docker system df' <<< "$OUT"
+
+# FREE_MB -> exit status and mark, on both sides of each threshold.
+while read -r free want mark; do
+  new_sandbox
+  export FAKE_DF="/dev/sda1 250 $free" FAKE_DF_BACKUPS="/dev/sda1 250 $free"
+  run_health
+  check "$free MB free: exit $want" [ "$RC" -eq "$want" ]
+  check "$free MB free: marked $mark" grep -q "^$mark disk for Docker data" <<< "$OUT"
+done <<'EOF'
+10000 0 ✓
+9990 0 !
+2000 0 !
+1990 1 ✗
+0 1 ✗
+EOF
+
+new_sandbox
+export FAKE_DF="/dev/sda1 250 1800"
+run_health
+check "almost full: says how much is left" grep -q '1.8 GB free of 250 GB: almost full' <<< "$OUT"
+check "almost full: says how to look" grep -q 'docker system df' <<< "$OUT"
+check "almost full: the verdict blames the disk, not the services" \
+  grep -q 'services up, but the disk is almost full' <<< "$(tail -n 1 <<< "$OUT")"
+check "almost full: does not claim success" not grep -qE 'all [0-9 ]*probed services reachable' <<< "$OUT"
+echo "/alive 503" > "$WORK/status"
+run_health
+check "almost full and a service down: the verdict names the services" \
+  grep -q 'services not healthy' <<< "$(tail -n 1 <<< "$OUT")"
+
+# Images on a filesystem of their own (containerd image store).
+new_sandbox
+export FAKE_DRIVERS="$SNAP" FAKE_DF_CTD="/dev/sdb1 100 1000"
+run_health
+check "containerd disk almost full: exit 1" [ "$RC" -eq 1 ]
+check "containerd disk almost full: named" grep -qF '✗ disk for images (/fake/containerd)' <<< "$OUT"
+export FAKE_DRIVERS=""
+run_health
+check "containerd disk of an engine that does not use it: ignored" [ "$RC" -eq 0 ]
+
+# backups/ on another disk: warned about, never a failure of the stack.
+new_sandbox
+mkdir "$SB/backups"
+export FAKE_DF_BACKUPS="/dev/sdc1 500 500"
+run_health
+check "backups disk full: exit 0" [ "$RC" -eq 0 ]
+check "backups disk full: warned" grep -qF "! disk for backups ($SB/backups): 0.5 GB free" <<< "$OUT"
+new_sandbox
+run_health
+check "no backups/ yet: the repo's own disk is measured" [ "$(cat "$SB/df.backups")" = "$SB" ]
+export FAKE_DF_BACKUPS=FAIL
+run_health
+check "backups disk unreadable: exit 0" [ "$RC" -eq 0 ]
+check "backups disk unreadable: said" grep -q 'disk for backups not checked' <<< "$OUT"
+
+# Cannot be measured: said, never a failure and never a silent pass.
+for how in "FAKE_ENGINE=docker-desktop" "FAKE_INFO_FAIL=1" "FAKE_DF=FAIL"; do
+  new_sandbox
+  export "${how?}"
+  run_health
+  check "$how: exit 0 when the endpoints are up" [ "$RC" -eq 0 ]
+  check "$how: says Docker's disk was not checked" grep -q "Docker's disk not checked" <<< "$(disk_out)"
+  check "$how: no claim about it" not grep -q 'disk for Docker data' <<< "$OUT"
+done
 
 echo "health.sh: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

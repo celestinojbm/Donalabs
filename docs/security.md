@@ -123,3 +123,6 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
   The script also exits 1 when a container with no endpoint of its own is down
   (Penpot's exporter, MCP server or Valkey), which the endpoints alone do not show.
   It expects the whole stack: a service you stopped on purpose counts as down.
+  It also warns when a disk Docker writes to, or the one holding `backups/`, has
+  under 10 GB free, and exits 1 when a Docker one has under 2 GB: a full disk stops
+  the databases while the endpoints may still answer.

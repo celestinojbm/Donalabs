@@ -10,7 +10,14 @@
 #      none is unhealthy/restarting
 #   1  anything else: an endpoint down or erroring, a container stopped, missing,
 #      `unhealthy` or stuck `restarting`, no .env, or nothing was probed at all
-#      (a check that checked nothing never reports success)
+#      (a check that checked nothing never reports success), or a disk Docker
+#      writes to with under 2 GB free
+#
+# Disk space: it measures the filesystems Docker writes to and the one holding
+# backups/. Under 10 GB free only warns (no room for an update or a backup).
+# Under 2 GB on a Docker disk fails: once it is full the databases stop taking
+# writes, while every endpoint may still answer. backups/ on a disk of its own
+# never fails, and neither does a disk that cannot be measured from here.
 #
 # It also checks, from inside the Open WebUI container, that the model provider
 # it was configured with answers. That check only warns: it never changes the
@@ -88,6 +95,52 @@ while IFS='|' read -r label url; do
   esac
 done <<< "$targets"
 
+# --- disk space ---------------------------------------------------------------
+# preflight.sh checks the disk before the first start; images left behind by
+# updates, backups and the databases fill it afterwards.
+DISK_CRITICAL_GB=2
+disk_rc=0 disk_low=0 seen_disks=""
+
+# judge_free LABEL SIZE_KB AVAIL_KB DEVICE DIR
+judge_free() {
+  local tenths=$(( $3 * 1024 / 100000000 )) size=$(( $2 * 1024 / 1000000000 )) where
+  where="disk for $1 ($5): $(( tenths / 10 )).$(( tenths % 10 )) GB free of ${size} GB"
+  seen_disks+="|$4 $2|"
+  if [ "$tenths" -ge $(( DISK_MIN_FREE_GB * 10 )) ]; then
+    ok "$where"; return 0
+  fi
+  disk_low=1
+  if [ "$tenths" -lt $(( DISK_CRITICAL_GB * 10 )) ] && [ "$1" != backups ]; then
+    err "$where: almost full, the databases stop taking writes when it runs out"
+    disk_rc=1
+  else
+    warn "$where: under ${DISK_MIN_FREE_GB} GB leaves no room for an image update or a backup"
+  fi
+}
+
+echo
+echo "== Disk space =="
+info_out="$(docker info --format "$DOCKER_INFO_FORMAT" 2>/dev/null)" || info_out=""
+if disks="$(docker_disks "$info_out")"; then
+  while IFS='|' read -r label size_kb avail_kb dev dir; do
+    judge_free "$label" "$size_kb" "$avail_kb" "$dev" "$dir"
+  done <<< "$disks"
+else
+  warn "Docker's disk not checked: $disks"
+fi
+# Only when it is another filesystem (a USB disk, a NAS): otherwise already said.
+backups_dir="${DONALABS_ROOT}/backups"
+[ -d "$backups_dir" ] || backups_dir="$DONALABS_ROOT"
+if ! df_of "$backups_dir"; then
+  warn "disk for backups not checked: cannot measure $backups_dir"
+elif [[ "$seen_disks" != *"|$DF_DEV $DF_SIZE_KB|"* ]]; then
+  judge_free backups "$DF_SIZE_KB" "$DF_AVAIL_KB" "$DF_DEV" "$backups_dir"
+fi
+if [ "$disk_low" -eq 1 ]; then
+  warn "  See what uses it: docker system df, and du -sh backups/*"
+  warn "  Old image versions stay after an update; docker image prune -a deletes every image no container uses."
+fi
+
 # --- Open WebUI model provider (advisory) -------------------------------------
 # Open WebUI can be healthy and still useless: with no model provider, or one it
 # cannot reach (typically an Ollama on the host listening only on 127.0.0.1),
@@ -147,9 +200,11 @@ if [ "$probed" -eq 0 ]; then
   err "no endpoint was probed: nothing was checked"
   exit 1
 fi
-if [ "$rc" -eq 0 ]; then
-  ok "all ${probed} probed services reachable"
-else
+if [ "$rc" -ne 0 ]; then
   warn "one or more services not healthy"
+elif [ "$disk_rc" -ne 0 ]; then
+  warn "services up, but the disk is almost full: free space now"
+else
+  ok "all ${probed} probed services reachable"
 fi
-exit "$rc"
+[ "$rc" -eq 0 ] && [ "$disk_rc" -eq 0 ] || exit 1

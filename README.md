@@ -140,6 +140,9 @@ To **upgrade** a service, bump its `*_IMAGE_TAG` in `.env`, review the upstream
 release notes, then run `./update.sh <service>`. Caddy is a separate project that
 `update.sh` does not touch: bump `CADDY_IMAGE_TAG`, then run `./scripts/proxy.sh up`.
 
+`health.sh` also measures free disk space: under 10 GB, where Docker writes or
+where `backups/` is, it warns; under 2 GB on a Docker disk it exits 1.
+
 ### Backups
 
 `./backup.sh` writes a timestamped folder under `backups/` containing logical

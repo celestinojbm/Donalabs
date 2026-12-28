@@ -180,6 +180,53 @@ warn_if_exposed() {
   warn "  To keep them on this host set BIND_ADDR=127.0.0.1; for public access use ./scripts/proxy.sh (docs/security.md)."
 }
 
+# --- disk space --------------------------------------------------------------
+# Below this much free space there is no room for an image update or a backup.
+# shellcheck disable=SC2034  # consumed by preflight.sh / health.sh which source this file
+DISK_MIN_FREE_GB=10
+
+# `docker info` template with what docker_disks needs. One field per line,
+# DockerRootDir last: a path may hold spaces.
+# shellcheck disable=SC2034  # consumed by preflight.sh / health.sh which source this file
+DOCKER_INFO_FORMAT='{{.MemTotal}}{{"\n"}}{{.Name}}{{"\n"}}{{range .DriverStatus}}{{index . 1}} {{end}}{{"\n"}}{{range .SecurityOptions}}{{.}} {{end}}{{"\n"}}{{.DockerRootDir}}'
+
+# `df -P` of DIR -> DF_DEV DF_SIZE_KB DF_AVAIL_KB; 1 if DIR cannot be measured.
+# Columns: filesystem, 1024-blocks, used, available, capacity, mount.
+df_of() {
+  local line
+  line="$(df -Pk -- "$1" 2>/dev/null | tail -n 1)" || return 1
+  read -r DF_DEV DF_SIZE_KB _ DF_AVAIL_KB _ <<<"$line" || true
+  [[ "${DF_SIZE_KB:-}" =~ ^[0-9]+$ && "${DF_AVAIL_KB:-}" =~ ^[0-9]+$ ]]
+}
+
+# docker_disks INFO: the filesystems a local engine writes to, from the output of
+# `docker info --format "$DOCKER_INFO_FORMAT"`, one per line as
+# "label|size_kb|avail_kb|device|dir" (dir last: it may hold anything). The
+# containerd image store keeps the images in containerd's own root, listed only
+# when it is another filesystem. When the disk cannot be measured from here it
+# prints why and returns 1.
+docker_disks() {
+  local engine_host="" drivers="" secopts="" root_dir="" this_host ctd_root root_dev
+  { IFS= read -r _; IFS= read -r engine_host; IFS= read -r drivers
+    IFS= read -r secopts; IFS= read -r root_dir; } <<<"$1" || true
+  this_host="$(uname -n 2>/dev/null || true)"
+  if [ -n "$engine_host" ] && [ -n "$this_host" ] && [ "$engine_host" != "$this_host" ]; then
+    printf '%s\n' "the Docker engine runs on '$engine_host', not on this machine ($this_host)"
+    return 1
+  fi
+  if [ -z "$root_dir" ] || ! df_of "$root_dir"; then
+    printf '%s\n' "cannot measure Docker's data directory${root_dir:+ ($root_dir)} from here"
+    return 1
+  fi
+  root_dev="$DF_DEV $DF_SIZE_KB"
+  printf '%s|%s|%s|%s|%s\n' "Docker data" "$DF_SIZE_KB" "$DF_AVAIL_KB" "$DF_DEV" "$root_dir"
+  ctd_root="${DONALABS_CONTAINERD_ROOT:-/var/lib/containerd}"
+  if [[ " $drivers" == *" io.containerd.snapshotter"* && " $secopts" != *" name=rootless"* ]] \
+     && df_of "$ctd_root" && [ "$DF_DEV $DF_SIZE_KB" != "$root_dev" ]; then
+    printf '%s|%s|%s|%s|%s\n' "images" "$DF_SIZE_KB" "$DF_AVAIL_KB" "$DF_DEV" "$ctd_root"
+  fi
+}
+
 # --- shared network ----------------------------------------------------------
 # EDGE_NETWORK from .env, or the default when it is unset, empty or there is no
 # .env yet. Parsed like Compose does: a CRLF .env must not yield "name\r".

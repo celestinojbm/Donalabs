@@ -131,13 +131,16 @@ donalabs/
 | Back up | `./backup.sh` · `--consistent` (brief downtime, crash-consistent) · `--allow-partial` (subset of the stack) |
 | Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) |
 | Seal a backup for off-host storage | `./scripts/backup-seal.sh keygen` (once: passphrase file) · `seal backups/<timestamp>` · `seal --latest` (newest complete one) · `verify FILE` · `unseal FILE` (back into `backups/`, ready for `restore.sh`) |
-| Health check | `./scripts/health.sh` (exit 1 if an endpoint does not answer, or an always-on container is stopped, missing, unhealthy or restarting, including those with no endpoint, such as Penpot's exporter, or a disk Docker writes to has under 2 GB free; under 10 GB, there or where `backups/` is, only warns) |
+| Health check | `./scripts/health.sh` (exit 1 if an endpoint does not answer, or an always-on container is stopped, missing, unhealthy or restarting, including those with no endpoint, such as Penpot's exporter) |
 | Reverse proxy (HTTPS) | `./scripts/proxy.sh check` (checks the `CADDY_*` domains, bind address, email, public URLs and, for public n8n/Penpot, Secure session cookies and `N8N_PROTOCOL=https` in `.env`) · `up` (checks first; `--force` to skip) · `down` · `validate` |
 | Create shared network | `./scripts/init-network.sh` (also done by `start.sh`) |
 
 To **upgrade** a service, bump its `*_IMAGE_TAG` in `.env`, review the upstream
 release notes, then run `./update.sh <service>`. Caddy is a separate project that
 `update.sh` does not touch: bump `CADDY_IMAGE_TAG`, then run `./scripts/proxy.sh up`.
+
+`health.sh` also measures free disk space: under 10 GB, where Docker writes or
+where `backups/` is, it warns; under 2 GB on a Docker disk it exits 1.
 
 ### Backups
 

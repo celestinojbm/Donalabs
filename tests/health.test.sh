@@ -36,7 +36,8 @@ fail() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; [ -z "${2:-}" ] || printf
 check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name" "command: $*"; fi; }
 not() { ! "$@"; }
 
-unset BIND_ADDR   # every probe follows it: the runner's own value must not leak in
+# Every probe follows these: the runner's own values must not leak in.
+unset BIND_ADDR VW_HOST_PORT CALCOM_HOST_PORT PLAUSIBLE_HOST_PORT PENPOT_HOST_PORT N8N_HOST_PORT OPENWEBUI_HOST_PORT
 
 WORK="$(mktemp -d)"
 SERVER_PID="" SERVER2_PID=""
@@ -480,6 +481,60 @@ elif [ "${CI:-}" = "true" ]; then
   fail "docker compose is required in CI to check the real compose files"
 else
   echo "  skip  docker compose not found: real compose files not checked"
+fi
+
+# --- 7b. *_HOST_PORT: probes go to the port Compose publishes on --------------
+# Compose resolves ${N8N_HOST_PORT:-5678} from the shell first, then from .env.
+# After `N8N_HOST_PORT=5679 ./start.sh` the service is on 5679, whatever .env
+# says: probing .env's port there reported a healthy stack as down (exit 1).
+new_sandbox
+sed -i "s/^N8N_HOST_PORT=.*/N8N_HOST_PORT=$DEAD_PORT/" "$SB/.env"
+export N8N_HOST_PORT="$PORT"
+run_health
+check "a port in the shell wins over .env: exit 0" [ "$RC" -eq 0 ]
+check "a port in the shell wins over .env: probed there" grep -q "^n8n 200 http://127.0.0.1:$PORT/healthz$" <<< "$(row n8n)"
+new_sandbox
+export N8N_HOST_PORT="$DEAD_PORT"
+run_health
+check "a port in the shell with nothing on it: exit 1" [ "$RC" -eq 1 ]
+check "  that service is the one reported down" grep -q "^n8n 000 http://127.0.0.1:$DEAD_PORT/healthz$" <<< "$(row n8n)"
+check "  the other five still answer" [ "$(grep -cE "^[a-z-]+ +200 +http://127.0.0.1:$PORT/" <<< "$OUT")" -eq 5 ]
+unset N8N_HOST_PORT
+
+# target_port LABEL LINE: the port of that service's probe with LINE in .env.
+target_port() {
+  printf '%s\n' "$2" > "$SB/.env"
+  bash -c '. "$1/scripts/lib.sh"; health_targets' _ "$SB" | sed -n -E "s#^$1\\|http://[^/]*:([0-9]+)/.*#\\1#p"
+}
+new_sandbox
+check "no VW_HOST_PORT in .env: the default port"   [ "$(target_port vaultwarden "TZ=UTC")" = 8200 ]
+check "VW_HOST_PORT= in .env: the default port"     [ "$(target_port vaultwarden "VW_HOST_PORT=")" = 8200 ]
+check "a quoted, commented, CRLF port in .env"      [ "$(target_port vaultwarden $'export VW_HOST_PORT="8300" # vault\r')" = 8300 ]
+check "a port in the shell wins over the one in .env" \
+  [ "$(VW_HOST_PORT=8400 target_port vaultwarden "VW_HOST_PORT=8300")" = 8400 ]
+check "an empty port in the shell means the default, as in Compose" \
+  [ "$(VW_HOST_PORT="" target_port vaultwarden "VW_HOST_PORT=8300")" = 8200 ]
+check "a port in the shell moves only its own service" \
+  [ "$(VW_HOST_PORT=8400 target_port n8n "N8N_HOST_PORT=5700")" = 5700 ]
+
+# The same against the real Compose and the real compose files: whatever sets a
+# port, health.sh probes exactly the ports Compose publishes.
+if [ -e "${R:-}/docker-compose.yml" ]; then
+  compose_ports() { ( cd "$R" && docker compose config ) | sed -n 's/^ *published: *//p' | tr -d "\"'" | sort; }
+  probe_ports() { bash -c '. "$1/scripts/lib.sh"; health_targets' _ "$R" | sed -E 's#.*:([0-9]+)/.*#\1#' | sort; }
+  same_ports() { local want; want="$(compose_ports)"; [ "$(wc -l <<< "$want")" -eq 6 ] && [ "$want" = "$(probe_ports)" ]; }
+  check "real compose: probes the six published ports (.env alone)" same_ports
+  export N8N_HOST_PORT=5999
+  check "real compose: follows a port set in the shell" same_ports
+  check "real compose: ...which is the one Compose publishes" grep -qx 5999 <<< "$(compose_ports)"
+  unset N8N_HOST_PORT
+  sed -i 's/^VW_HOST_PORT=.*/VW_HOST_PORT=8300/' "$R/.env"
+  check "real compose: follows a port changed in .env" same_ports
+  export VW_HOST_PORT=""
+  check "real compose: an empty port in the shell is the default there too" same_ports
+  check "real compose: ...so not .env's 8300" not grep -qx 8300 <<< "$(compose_ports)"
+  unset VW_HOST_PORT
+  sed -i 's/^VW_HOST_PORT=.*/VW_HOST_PORT=8200/' "$R/.env"
 fi
 
 # --- 8. BIND_ADDR: probes go to the address the ports are published on ----------

@@ -53,6 +53,8 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
 - **Databases are private.** They sit on per-service internal networks and never
   join `donalabs_edge`, so no other project (or attacker on the edge) can reach
   them directly.
+  `./scripts/verify-stack.sh` checks it on the running stack: a manual
+  `docker network connect` or another project joining a private network shows up.
 - **Expose through Caddy, not by widening binds.** For public access, set real
   domains and `CADDY_BIND_ADDR=0.0.0.0` (Caddy itself listens on `127.0.0.1` by
   default), run `./scripts/proxy.sh check` (it refuses malformed or duplicate

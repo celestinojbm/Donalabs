@@ -170,7 +170,7 @@ curl -fsS http://localhost:3001/health   # -> 200 {"status":true}
 Open WebUI puede migrar su base de datos al actualizar (p. ej. **0.12.3**, 17-oct-2026, cambia el esquema y pide respaldo). Una migración no se deshace bajando la versión de la imagen: el único rollback es restaurar el volumen.
 
 Reglas:
-- `OPENWEBUI_IMAGE_TAG` siempre es una versión explícita (`vX.Y.Z`). El compose falla si está vacía y `update.sh` rechaza `latest`, `main`, etc.
+- `OPENWEBUI_IMAGE_TAG` siempre es una versión explícita (`vX.Y.Z`). `update.sh` rechaza que esté vacía, `latest`, `main`, etc. Sin la línea en `.env`, `docker compose` usa la versión fija por defecto del compose: si ya subiste de versión, no la borres.
 - `./update.sh` (todo) o `./update.sh open-webui` **se niega a continuar** si no hay en `backups/` un respaldo del volumen `donalabs_open_webui_data` de menos de `OPENWEBUI_BACKUP_MAX_AGE_MIN` minutos (60 por defecto). `--no-backup` no se salta esta verificación.
 
 Procedimiento:
@@ -189,4 +189,4 @@ Rollback (si la versión nueva falla o la migración rompe datos). Restaura **so
    ```
 4. Desde la raíz del repo (lee el `.env` raíz): `docker compose up -d open-webui`, y verifica con `./scripts/health.sh`.
 
-Nota de migración: el compose ya no tiene versión por defecto; un `.env` antiguo sin `OPENWEBUI_IMAGE_TAG` hace fallar cualquier comando compose del stack. Añade `OPENWEBUI_IMAGE_TAG=v0.10.2` (está en `.env.example`).
+Un `.env` antiguo sin `OPENWEBUI_IMAGE_TAG` sigue arrancando, pero `update.sh` pide añadirla antes de tocar Open WebUI (está en `.env.example`).

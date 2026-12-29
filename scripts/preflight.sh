@@ -176,7 +176,8 @@ else
 fi
 
 # --- host ports the services publish -----------------------------------------
-# "container:variable:default" of every service that publishes one (the same as
+# "container:variable:default" of every service that publishes one and starts by
+# default, i.e. without a Compose profile (the same as
 # in services/*/docker-compose.yml; tests/preflight.test.sh compares them).
 HOST_PORTS=(
   "donalabs-vaultwarden:VW_HOST_PORT:8200"

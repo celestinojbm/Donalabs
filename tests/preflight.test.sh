@@ -319,11 +319,17 @@ mkstubs
 
 # --- host ports ------------------------------------------------------------------
 ENVF="$WORK/repo/.env"
-# The script's list against what the compose files publish.
+# The script's list against what the compose files publish. Services behind a
+# profile (yt-dlp, the task router) do not start with ./start.sh, so their ports
+# are not in it.
 want="$(sed -n '/^HOST_PORTS=(/,/^)/s/^ *"\(.*\)"$/\1/p' "$REPO/scripts/preflight.sh" | sort)"
 got="$(awk '
+  function flush() { if (!gated) printf "%s", ports; ports = ""; gated = 0 }
+  FNR == 1 || /^  [^ #]/ || /^[^ #]/ { flush() }
   /^    container_name:/ { name = $2 }
-  /\$\{BIND_ADDR:-127.0.0.1\}:/ { split($0, p, /[{}]/); sub(/:-/, ":", p[4]); print name ":" p[4] }
+  /^    profiles:/ { gated = 1 }
+  /\$\{BIND_ADDR:-127.0.0.1\}:/ { split($0, p, /[{}]/); sub(/:-/, ":", p[4]); ports = ports name ":" p[4] "\n" }
+  END { flush() }
 ' "$REPO"/services/*/docker-compose.yml | sort)"
 if [ -n "$want" ] && [ "$want" = "$got" ]; then pass "the port list matches services/*/docker-compose.yml"
 else fail "the port list matches services/*/docker-compose.yml" "script: $want"$'\n'"compose: $got"; fi

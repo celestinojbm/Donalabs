@@ -18,7 +18,7 @@ require_env
 require_generated_secrets
 ensure_network
 warn_if_exposed
-BIND="$(bind_addr)"   # before load_env, which hides a shell override
+BIND="$(bind_addr)"
 
 if [ "$#" -gt 0 ]; then
   info "starting: $*"
@@ -40,14 +40,14 @@ else
 fi
 OWUI_HOST="$(probe_host "$BIND")"   # the only URL below with no setting of its own
 [ "$OWUI_HOST" != 127.0.0.1 ] || OWUI_HOST=localhost
-load_env
+# Each as Compose just resolved it for the containers: the shell, then .env.
 cat <<EOF
-  Vaultwarden (passwords)   ${VW_DOMAIN:-http://localhost:8200}
-  Cal.com     (scheduling)  ${CALCOM_WEBAPP_URL:-http://localhost:3000}
-  Plausible   (analytics)   ${PLAUSIBLE_BASE_URL:-http://localhost:8210}
-  Penpot      (design)      ${PENPOT_PUBLIC_URI:-http://localhost:9001}
-  n8n         (automation)  ${N8N_WEBHOOK_URL:-http://localhost:5678/}
-  Open WebUI  (AI)          http://${OWUI_HOST}:${OPENWEBUI_HOST_PORT:-3001}
+  Vaultwarden (passwords)   $(compose_var VW_DOMAIN http://localhost:8200)
+  Cal.com     (scheduling)  $(compose_var CALCOM_WEBAPP_URL http://localhost:3000)
+  Plausible   (analytics)   $(compose_var PLAUSIBLE_BASE_URL http://localhost:8210)
+  Penpot      (design)      $(compose_var PENPOT_PUBLIC_URI http://localhost:9001)
+  n8n         (automation)  $(compose_var N8N_WEBHOOK_URL http://localhost:5678/)
+  Open WebUI  (AI)          http://${OWUI_HOST}:$(compose_var OPENWEBUI_HOST_PORT 3001)
 
   Health check:  ./scripts/health.sh
   yt-dlp:        ./services/ytdlp/ytdlp.sh help

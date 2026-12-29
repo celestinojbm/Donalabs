@@ -188,18 +188,6 @@ HOST_PORTS=(
 )
 PROC_NET="${DONALABS_PROC_NET:-/proc/net}"   # overridden by the tests
 
-# host_port VAR DEFAULT: as Compose resolves ${VAR:-DEFAULT}: the shell (even
-# empty) wins over .env, and an empty result means the default.
-host_port() {
-  local val=""
-  if [ -n "${!1+x}" ]; then
-    val="${!1}"
-  elif [ -f "$ENV_FILE" ]; then
-    val="$(env_get "$ENV_FILE" "$1")" || val=""
-  fi
-  printf '%s' "${val:-$2}"
-}
-
 # clashes LISTEN_ADDR BIND: a socket on LISTEN_ADDR (IPv4 or ::) stops one on
 # BIND (IPv4).
 clashes() {
@@ -263,7 +251,7 @@ port_var=()   # port number -> variable. Indexed, not `declare -A`: bash 3.2 mus
 free="" own=""
 for spec in "${HOST_PORTS[@]}"; do
   IFS=: read -r container var default <<<"$spec"
-  port="$(host_port "$var" "$default")"
+  port="$(compose_var "$var" "$default")"   # the port Compose publishes: lib.sh
   if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
     problem "$var=$port is not a port number (1-65535)"; continue
   fi

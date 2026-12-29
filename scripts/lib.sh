@@ -137,20 +137,25 @@ require_generated_secrets() {
   exit 1
 }
 
-# --- published ports ---------------------------------------------------------
-# The host interface the services' ports bind to, as Compose resolves
-# ${BIND_ADDR:-127.0.0.1}: a variable set in the shell (even empty) wins over
-# .env, and an empty result means the default. Call it before load_env, which
-# overwrites the shell's value with the one in .env.
-bind_addr() {
+# --- settings, as Compose resolves them ---------------------------------------
+# compose_var VAR DEFAULT: what Compose substitutes for ${VAR:-DEFAULT} in the
+# compose files: a variable set in the shell (even empty) wins over .env, and an
+# empty result means the default. Use it for anything that must match what the
+# containers were started with (where a port is published, a public URL). Not
+# after load_env, which overwrites the shell's value with the one in .env.
+compose_var() {
   local val=""
-  if [ -n "${BIND_ADDR+x}" ]; then
-    val="$BIND_ADDR"
+  if [ -n "${!1+x}" ]; then
+    val="${!1}"
   elif [ -f "$ENV_FILE" ]; then
-    val="$(env_get "$ENV_FILE" BIND_ADDR)" || val=""
+    val="$(env_get "$ENV_FILE" "$1")" || val=""
   fi
-  printf '%s\n' "${val:-127.0.0.1}"
+  printf '%s\n' "${val:-$2}"
 }
+
+# --- published ports ---------------------------------------------------------
+# The host interface the services' ports bind to: ${BIND_ADDR:-127.0.0.1}.
+bind_addr() { compose_var BIND_ADDR 127.0.0.1; }
 
 # bind_is_local ADDR: only this host can reach a port bound to ADDR.
 bind_is_local() {
@@ -313,17 +318,19 @@ always_on_containers() {
     END { flush() }'
 }
 
-# Health probes as "label|url" (checked from the host against published ports,
-# on the address BIND_ADDR publishes them on).
+# Health probes as "label|url" (checked from the host against published ports).
+# Address and ports are the ones Compose publishes on (compose_var): a BIND_ADDR
+# or *_HOST_PORT set in the shell wins over .env there, so it must here too, or
+# a healthy stack started that way is probed where nothing listens.
 health_targets() {
-  local host; host="$(probe_host "$(bind_addr)")"   # before load_env, which hides a shell override
-  load_env
+  require_env
+  local host; host="$(probe_host "$(bind_addr)")"
   cat <<EOF
-vaultwarden|http://${host}:${VW_HOST_PORT:-8200}/alive
-calcom|http://${host}:${CALCOM_HOST_PORT:-3000}/auth/login
-plausible|http://${host}:${PLAUSIBLE_HOST_PORT:-8210}/api/health
-penpot|http://${host}:${PENPOT_HOST_PORT:-9001}/readyz
-n8n|http://${host}:${N8N_HOST_PORT:-5678}/healthz
-open-webui|http://${host}:${OPENWEBUI_HOST_PORT:-3001}/health
+vaultwarden|http://${host}:$(compose_var VW_HOST_PORT 8200)/alive
+calcom|http://${host}:$(compose_var CALCOM_HOST_PORT 3000)/auth/login
+plausible|http://${host}:$(compose_var PLAUSIBLE_HOST_PORT 8210)/api/health
+penpot|http://${host}:$(compose_var PENPOT_HOST_PORT 9001)/readyz
+n8n|http://${host}:$(compose_var N8N_HOST_PORT 5678)/healthz
+open-webui|http://${host}:$(compose_var OPENWEBUI_HOST_PORT 3001)/health
 EOF
 }

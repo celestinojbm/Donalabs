@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Fake `crontab` for script tests: the user's table is the file
+# $FAKE_CRONTAB_FILE (absent = the user has no crontab). Supports what
+# scripts/backup-cron.sh calls:
+#
+#   crontab -l      print the table; with no table, "no crontab for <user>" on
+#                   stderr and exit 1, as cronie and Debian's cron do
+#   crontab FILE    replace the table with FILE (`-` = stdin)
+#
+#   FAKE_CRONTAB_LIST_ERR   if set, `crontab -l` prints it on stderr and exits 1
+#                           (an error other than "no crontab")
+#   FAKE_CRONTAB_WRITE_FAIL if set, replacing the table fails, leaving it as is
+#   FAKE_CRONTAB_LOG        file every invocation is appended to
+set -euo pipefail
+: "${FAKE_CRONTAB_FILE:?fake crontab needs FAKE_CRONTAB_FILE}"
+[ -z "${FAKE_CRONTAB_LOG:-}" ] || printf '%s\n' "$*" >> "$FAKE_CRONTAB_LOG"
+
+case "${1:-}" in
+  -l)
+    if [ -n "${FAKE_CRONTAB_LIST_ERR:-}" ]; then echo "$FAKE_CRONTAB_LIST_ERR" >&2; exit 1; fi
+    [ -f "$FAKE_CRONTAB_FILE" ] || { echo "no crontab for $(id -un)" >&2; exit 1; }
+    cat "$FAKE_CRONTAB_FILE" ;;
+  -*|"") echo "fake crontab: unsupported: $*" >&2; exit 1 ;;
+  *)
+    [ -z "${FAKE_CRONTAB_WRITE_FAIL:-}" ] || { echo "crontab: errors in crontab file, can't install" >&2; exit 1; }
+    if [ "$1" = - ]; then cat > "$FAKE_CRONTAB_FILE"; else cat -- "$1" > "$FAKE_CRONTAB_FILE"; fi ;;
+esac

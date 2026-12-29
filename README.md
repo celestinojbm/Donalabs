@@ -107,7 +107,7 @@ donalabs/
 │   (each has its own docker-compose.yml and README.md)
 ├── design-system/        # UI library, showcase, and the Donalabs landing
 ├── proxy/                # optional Caddy reverse proxy (HTTPS)
-├── scripts/             # generate-secrets, health, verify-stack, restore, proxy, lib, ...
+├── scripts/             # generate-secrets, health, verify-stack, restore, signups, proxy, lib, ...
 ├── tests/               # script tests (run.sh, *.test.sh, fakes/docker, fakes/crontab)
 ├── backups/             # timestamped backups (git-ignored)
 ├── docs/                # architecture, consuming, security
@@ -134,6 +134,7 @@ donalabs/
 | Seal a backup for off-host storage | `./scripts/backup-seal.sh keygen` (once: passphrase file) · `seal backups/<timestamp>` · `seal --latest` (newest complete one) · `verify FILE` · `unseal FILE` (back into `backups/`, ready for `restore.sh`) |
 | Health check | `./scripts/health.sh` (exit 1 if an endpoint does not answer, or an always-on container is stopped, missing, unhealthy or restarting, including those with no endpoint, such as Penpot's exporter) |
 | Verify the wiring (read-only) | `./scripts/verify-stack.sh` (exit 1 if a running container is not on exactly its declared networks, an outside container is on a private one, a declared volume is not mounted, or a service does not answer n8n by name; expects the whole stack; also prints one `docker stats` sample) |
+| Close / check signups | `./scripts/signups.sh lock` · `status` (exit 2 if any is open) · `unlock <service>` |
 | Reverse proxy (HTTPS) | `./scripts/proxy.sh check` (checks the `CADDY_*` domains, bind address, email, public URLs and, for public n8n/Penpot, Secure session cookies and `N8N_PROTOCOL=https` in `.env`) · `up` (checks first; `--force` to skip) · `down` · `validate` |
 | Create shared network | `./scripts/init-network.sh` (also done by `start.sh`) |
 
@@ -433,7 +434,8 @@ Highlights (full checklist in [`docs/security.md`](docs/security.md)):
 
 - Secrets live only in `.env` (git-ignored, `chmod 600`) and are generated locally.
 - Ports bind to `127.0.0.1` by default; public exposure goes through Caddy with TLS.
-- Lock down first-run signups after creating your account in each service.
+- Lock down first-run signups after creating your account in each service
+  (`./scripts/signups.sh lock`).
 - **Store all the services' admin credentials and API keys in Vaultwarden** — it
   is the central secrets manager for the platform.
 - Keep encryption keys (`N8N_ENCRYPTION_KEY`, `CALCOM_ENCRYPTION_KEY`,
@@ -445,7 +447,8 @@ Highlights (full checklist in [`docs/security.md`](docs/security.md)):
 
 1. Run `./scripts/preflight.sh` until it passes, then
    `./scripts/generate-secrets.sh` and `./start.sh`.
-2. Create your account in each service and lock down signups.
+2. Create your account in each service, then close signups:
+   `./scripts/signups.sh lock` (and `./scripts/signups.sh status` to check).
 3. Save every service's admin credentials into **Vaultwarden**.
 4. Point a model provider at **Open WebUI** (Ollama or an OpenAI-compatible API).
    `./scripts/health.sh` then checks, from inside the container, that it answers

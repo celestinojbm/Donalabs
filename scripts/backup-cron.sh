@@ -265,10 +265,8 @@ fmt_time() { date -d "@$1" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || date -r "$1" '+%Y
 cmd_run() {
   mkdir -p "$BACKUPS_DIR"
   local rc=0 prev_ok=0 now tmp
-  # Only the log is made private. backup.sh keeps the caller's umask, exactly as
-  # in a manual run: under umask 077 root's scheduled backups would be 0700
-  # folders, and a user's later ./backup.sh (or update.sh) would fail in
-  # retention, unable to enter them. (mktemp below already creates 0600.)
+  # The log is private too. The backup folder itself is always 0700, whatever
+  # umask cron runs with: backup.sh sets it. (mktemp below already creates 0600.)
   ( umask 077; : >> "$LOG_FILE" )
   printf '===== %s scheduled backup: backup.sh %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG_FILE"
   "${DONALABS_ROOT}/backup.sh" "$@" < /dev/null >> "$LOG_FILE" 2>&1 || rc=$?

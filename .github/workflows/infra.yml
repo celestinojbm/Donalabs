@@ -92,7 +92,8 @@ jobs:
         # .env.example, formats, idempotency; restore.sh guards, failure
         # handling and a real backup -> restore round trip; the Plausible
         # start-up retry wrapper under every POSIX shell found; proxy.sh's
-        # pre-start check of the CADDY_* settings). They use
+        # pre-start check of the CADDY_* settings; Open WebUI's CORS default as
+        # `docker compose config` renders it). They use
         # tests/fakes/docker, tests/fakes/crontab and throwaway sandboxes, so no
         # Docker daemon or cron is
         # needed and nothing is pulled. restore-postgres.test.sh starts a

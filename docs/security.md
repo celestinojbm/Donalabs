@@ -75,14 +75,25 @@ the set of defaults and habits that keep a self-hosted platform out of trouble.
 ## Accounts & access
 
 - **Lock down signups after first-run.** Each service defaults to allowing the
-  first account so you can bootstrap. Then set and re-apply:
-  - `VW_SIGNUPS_ALLOWED=false` (Vaultwarden)
+  first account so you can bootstrap. Then run `./scripts/signups.sh lock`: it
+  sets the values below in `.env` and recreates the running containers that
+  still have signups open. `./scripts/signups.sh status` checks both `.env` and
+  the running containers, and exits 2 if anything is open (usable from cron).
+  - `VW_SIGNUPS_ALLOWED=false` (Vaultwarden; saving anything in `/admin` writes
+    `config.json`, which overrides `.env`: check "Allow new signups" there too)
   - `PLAUSIBLE_DISABLE_REGISTRATION=true` (Plausible)
-  - `OPENWEBUI_ENABLE_SIGNUP=false` (Open WebUI)
+  - `OPENWEBUI_ENABLE_SIGNUP=false` (Open WebUI; once its Admin Panel settings
+    are saved, even for another field, the stored value overrides `.env`)
+  - `disable-registration` in `PENPOT_FLAGS`, instead of `enable-registration`
+    (Penpot registers by default: just removing `enable-registration` leaves it open)
+  - Cal.com has no switch here: keep it on `127.0.0.1` or behind Caddy.
+  - To add a user later: `./scripts/signups.sh unlock <service>`, then `lock`.
   - Penpot: for public use, remove `disable-email-verification` from `PENPOT_FLAGS`.
 - **Protect admin surfaces.** Vaultwarden's `/admin` is gated by `VW_ADMIN_TOKEN`
   (upgradable to an Argon2 hash). Don't expose Cal.com's Prisma Studio publicly.
-- **Restrict CORS** for public deployments (e.g. Open WebUI's `CORS_ALLOW_ORIGIN`).
+- **Restrict CORS.** Open WebUI ships with `CORS_ALLOW_ORIGIN=*`. Here it defaults to
+  the local host port and the Caddy domain (`OPENWEBUI_CORS_ALLOW_ORIGIN`). Don't set it
+  back to `*` for a public deployment.
 
 ## The yt-dlp wrapper
 

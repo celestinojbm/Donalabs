@@ -73,10 +73,7 @@ First run:
 
 1. `cp .env.example .env`, run `./scripts/generate-secrets.sh` (fills `PENPOT_SECRET_KEY` and `PENPOT_DB_PASSWORD`), then `./start.sh penpot-frontend`.
 2. Open http://localhost:9001 and **register the first account**. Email verification is disabled locally (`disable-email-verification`), so no confirmation email is required.
-3. **Lock signups** once your accounts exist: remove `enable-registration` from `PENPOT_FLAGS` in `.env`, then recreate the app containers:
-   ```bash
-   docker compose up -d penpot-frontend penpot-backend
-   ```
+3. **Lock signups** once your accounts exist: `./scripts/signups.sh lock penpot`. It replaces `enable-registration` with `disable-registration` in `PENPOT_FLAGS` and recreates the running app containers. By hand, do the same and run `docker compose up -d penpot-frontend penpot-backend`. Just removing `enable-registration` is **not** enough: Penpot enables registration by default.
 
 ## 6. Consume from other projects
 
@@ -106,8 +103,9 @@ curl -fsS http://penpot-frontend:8080/api/rpc/command/get-profile
 curl -fsS http://127.0.0.1:9001/readyz            # -> OK
 
 # 2. Close open registration after onboarding the team
-#    edit .env: PENPOT_FLAGS=enable-login-with-password disable-email-verification disable-secure-session-cookies enable-prepl-server enable-mcp
-docker compose up -d penpot-frontend penpot-backend
+./scripts/signups.sh lock penpot
+#    = in .env: PENPOT_FLAGS=enable-login-with-password disable-email-verification disable-secure-session-cookies enable-prepl-server enable-mcp disable-registration
+#      then: docker compose up -d penpot-frontend penpot-backend
 
 # 3. Another DonaLabs project checks Penpot is up before linking to it
 curl -fsS http://penpot-frontend:8080/readyz      # from a container on donalabs_edge
@@ -117,7 +115,7 @@ curl -fsS http://penpot-frontend:8080/readyz      # from a container on donalabs
 
 - **Change `PENPOT_SECRET_KEY` from the placeholder.** It is the master key that derives every subsystem/session key; `./scripts/generate-secrets.sh` sets a strong random value. Never leave it blank (the backend depends on it) and avoid rotating it casually — active sessions and derived tokens break.
 - **The default `PENPOT_FLAGS` is tuned for local HTTP** and is unsafe on the public internet: it keeps `disable-email-verification` and `disable-secure-session-cookies`. For a public HTTPS deployment, **remove** `disable-email-verification` and `disable-secure-session-cookies`, **add** `enable-secure-session-cookies`, configure real SMTP (`PENPOT_SMTP_*`), and front the frontend with Caddy/HTTPS.
-- **`enable-registration` is on by default** — anyone who can reach the URL can self-register. Remove it after onboarding, and rely on `BIND_ADDR=127.0.0.1` (or Caddy auth) to keep the port off the LAN/Internet.
+- **Registration is on by default** — in Penpot itself, not only in this `.env`, so anyone who can reach the URL can self-register until `disable-registration` is set. Run `./scripts/signups.sh lock penpot` after onboarding (removing `enable-registration` alone leaves it open), and rely on `BIND_ADDR=127.0.0.1` (or Caddy auth) to keep the port off the LAN/Internet.
 - **Attack surface is minimized:** only `penpot-frontend` is published, and only on `127.0.0.1`. Backend, Postgres, Valkey, exporter, and MCP stay on the private `donalabs_penpot_internal` network.
 - **Telemetry is off** (`PENPOT_TELEMETRY_ENABLED=false`) by default.
 - **`enable-mcp` exposes an MCP server** with programmatic access to designs — keep it internal-only unless you intentionally wire agents to it.

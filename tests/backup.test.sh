@@ -367,6 +367,34 @@ check "lock held via a read-only fd blocks a second backup (exit 3)" [ "$RC" -eq
 exec 8<&-
 rm -rf "$SB"
 
+# --- --only open-webui: a copy of one service is never taken for a full backup ----
+new_sandbox
+old_backups 7
+for i in 1 2 3; do
+  mkdir -p "$SB/backups/20210101-00000$i"
+  printf 'old\nscope open-webui\nSTATUS: COMPLETE\n' > "$SB/backups/20210101-00000$i/MANIFEST.txt"
+  touch -d "$((9 - i)) days ago" "$SB/backups/20210101-00000$i"
+done
+run_backup --consistent --only open-webui
+D="$(find "$SB/backups" -mindepth 1 -maxdepth 1 -type d ! -name '202[01]0*' | head -1)"
+check "--only open-webui exits 0" [ "$RC" -eq 0 ]
+check "--only: just Open WebUI's volume" [ "$(cd "$D" && ls ./*.gz)" = "./donalabs_open_webui_data_vol.tar.gz" ]
+check "--only: manifest has scope, mode and STATUS" [ "$(grep -cxE 'scope open-webui|mode consistent|STATUS: COMPLETE' "$D/MANIFEST.txt")" -eq 3 ]
+check "--only: stops only Open WebUI" [ "$(grep '^stop' "$FAKE_LOG")" = "stop donalabs-open-webui" ]
+check "--only: prunes its own oldest copy (keeps 3)" [ ! -d "$SB/backups/20210101-000001" ]
+check "--only: every full backup kept" [ "$(find "$SB/backups" -name '2020*' -type d | wc -l | tr -d ' ')" -eq 7 ]
+run_backup
+check "a full backup prunes only full ones" [ "$(find "$SB/backups" -name '20210101*' -type d | wc -l | tr -d ' ')" -eq 2 ]
+check "a full backup still keeps 7 full ones" [ "$(find "$SB/backups" -name '2020*' -type d | wc -l | tr -d ' ')" -eq 6 ]
+rm -rf "$SB"
+
+new_sandbox
+run_backup --only n8n
+check "--only with another service is a usage error" bash -c '[ "$1" -eq 2 ] && [ "$2" -eq 0 ]' _ "$RC" "$(count_dirs)"
+OPENWEBUI_BACKUP_RETENTION=0 run_backup --only open-webui
+check "OPENWEBUI_BACKUP_RETENTION=0 is refused" bash -c '[ "$1" -eq 2 ] && [ "$2" -eq 0 ]' _ "$RC" "$(count_dirs)"
+rm -rf "$SB"
+
 echo
 echo "backup.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

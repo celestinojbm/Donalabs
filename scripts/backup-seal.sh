@@ -12,7 +12,7 @@
 #   seal     tar + gzip + encrypt a backup folder into backups/<timestamp>.tar.gz.gpg
 #            (or --out FILE), then decrypt it again to check that it holds
 #            exactly the folder's files. Refuses an incomplete backup unless
-#            --allow-incomplete. --latest picks the newest COMPLETE backup.
+#            --allow-incomplete. --latest picks the newest COMPLETE full backup.
 #   verify   decrypt FILE and check it (passphrase, integrity, contents); writes
 #            nothing.
 #   unseal   decrypt FILE into DIR (default: backups/) as <timestamp>/, ready for
@@ -206,7 +206,8 @@ cmd_seal() {
     local d
     while IFS= read -r d; do
       [ -n "$d" ] || continue
-      if backup_is_complete "$d"; then src="${d%/}"; break; fi
+      # A copy of Open WebUI alone (backup.sh --only) is not the stack's backup.
+      if backup_is_complete "$d" && [ -z "$(backup_scope "$d")" ]; then src="${d%/}"; break; fi
     done < <(ls -1dt "$BACKUPS_DIR"/*/ 2>/dev/null)
     [ -n "$src" ] || { err "no complete backup found in $BACKUPS_DIR"; exit 1; }
     info "newest complete backup: $(basename "$src")"

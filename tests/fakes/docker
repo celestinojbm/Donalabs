@@ -4,6 +4,7 @@
 #
 #   FAKE_RUNNING       space-separated container names reported by `docker ps`
 #   FAKE_VOLUMES       space-separated volume names that `volume inspect` finds
+#                      and `volume ls -q` lists
 #   FAKE_VOLUME_USERS  containers that mount each volume, as space-separated
 #                      "volume=container[,container...]" pairs. `docker ps -a
 #                      --filter volume=V` lists them all; without -a, only those
@@ -41,6 +42,9 @@
 #                      it is started in the background inside one transaction
 #                      that sleeps FAKE_DETACH_SLEEP seconds (default 2) before
 #                      COMMIT, and the signal is sent once its statements ran
+#   FAKE_CONTAINER_ENV if set, a directory: `docker inspect ... C` prints the
+#                      lines of $FAKE_CONTAINER_ENV/C (C's environment, one
+#                      KEY=value per line); no such file = no such container
 #   FAKE_FAIL_ON       ERE; every call whose arguments match it does nothing and
 #                      exits 1 (e.g. a psql -c that fails)
 set -euo pipefail
@@ -167,6 +171,11 @@ case "${1:-}" in
     if [ "$container" = "${FAKE_PGDUMP_FAIL:-}" ]; then echo "pg_dump: error" >&2; exit 1; fi
     echo "-- fake dump of $container" ;;
   volume)
+    if [ "${2:-}" = "ls" ]; then   # volume ls -q
+      # shellcheck disable=SC2086  # word splitting of the name list is the point
+      [ -z "${FAKE_VOLUMES:-}" ] || printf '%s\n' $FAKE_VOLUMES
+      exit 0
+    fi
     [ "${2:-}" = "inspect" ] || exit 1
     in_list "$3" "${FAKE_VOLUMES:-}" ;;
   run)
@@ -187,9 +196,13 @@ case "${1:-}" in
     if [ -n "${FAKE_VOLROOT:-}" ]; then run_mapped "$mount" "$vol" "$backup_dir" "$script"; exit $?; fi
     name="$(sed -n 's#.*tar czf /backup/\([^ ]*\).*#\1#p' <<< "$last")"
     [ -n "$backup_dir" ] && [ -n "$name" ] || { echo "fake docker: unexpected run: $*" >&2; exit 1; }
-    echo "fake tar of $vol" > "$backup_dir/$name" ;;
+    tar czf "$backup_dir/$name" -T /dev/null ;;   # empty but readable
   stop) [ "${2:-}" != "${FAKE_STOP_FAIL:-}" ] || { echo "stop: error" >&2; exit 1; } ;;
   start) exit 0 ;;
   network|image) exit 0 ;;   # update.sh: network inspect/create, image prune
+  inspect)
+    c="${*: -1}"
+    if [ -n "${FAKE_CONTAINER_ENV:-}" ] && [ -f "$FAKE_CONTAINER_ENV/$c" ]; then cat "$FAKE_CONTAINER_ENV/$c"; exit 0; fi
+    echo "Error: No such object: $c" >&2; exit 1 ;;
   *) echo "fake docker: unsupported: $*" >&2; exit 1 ;;
 esac

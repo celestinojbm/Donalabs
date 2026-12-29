@@ -495,8 +495,14 @@ if docker compose version >/dev/null 2>&1; then
   cp -R "$REPO/scripts" "$REPO/services" "$REPO/docker-compose.yml" "$REPO/.env.example" "$R/"
   "$R/scripts/generate-secrets.sh" >/dev/null 2>&1
   got="$(bash -c '. "$1/scripts/lib.sh"; always_on_containers' _ "$R" | sort)"
-  want="$(grep -hE '^    container_name:' "$REPO"/services/*/docker-compose.yml | awk '{print $2}' | grep -vx donalabs-ytdlp | sort)"
-  check "real compose config: every service container is expected, yt-dlp is not" [ "$got" = "$want" ]
+  # Left out: yt-dlp (a tool) and the optional task router (`--profile router`).
+  base="$(grep -hE '^    container_name:' "$REPO"/services/*/docker-compose.yml | awk '{print $2}' \
+    | grep -vxE 'donalabs-(ytdlp|router-ollama|task-router)' | sort)"
+  check "real compose config: every service container is expected, optional ones are not" [ "$got" = "$base" ]
+  # With the profile on, its model server must be up; the router itself is a one-shot job.
+  got="$(COMPOSE_PROFILES=router bash -c '. "$1/scripts/lib.sh"; always_on_containers' _ "$R" | sort)"
+  want="$(printf '%s\n' "$base" donalabs-router-ollama | sort)"
+  check "real compose config: the router profile adds its model server" [ "$got" = "$want" ]
   check "real compose config: includes Penpot's exporter" grep -qx donalabs-penpot-exporter <<< "$got"
 elif [ "${CI:-}" = "true" ]; then
   fail "docker compose is required in CI to check the real compose files"

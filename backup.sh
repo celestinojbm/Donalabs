@@ -10,6 +10,10 @@
 #                                when you deliberately run only a subset of the
 #                                stack. Real failures (pg_dump/tar errors) still
 #                                fail the backup.
+#   ./backup.sh --consistent --only open-webui
+#                                back up only Open WebUI's volume (+ .env),
+#                                stopping only its container (update.sh does this
+#                                before it touches Open WebUI)
 #
 # Output: backups/<timestamp>/ containing:
 #   *_pg.sql.gz     logical Postgres dumps (Cal.com, Plausible, Penpot, n8n)
@@ -29,23 +33,30 @@
 # kept for inspection but NEVER triggers retention: old backups are pruned only
 # after a complete one, so a stopped stack cannot rotate good backups away.
 #
-# Old backups beyond BACKUP_RETENTION (default 7, integer >= 1) are pruned.
+# Old backups are pruned per kind, and pruning one kind never deletes the other:
+# full ones beyond BACKUP_RETENTION (default 7), --only open-webui ones beyond
+# OPENWEBUI_BACKUP_RETENTION (default 3). Both are integers >= 1.
 # Restore with: ./scripts/restore.sh backups/<timestamp>
 # =============================================================================
 set -euo pipefail
 . "$(dirname "$0")/scripts/lib.sh"
 
-usage() { sed -n '4,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '4,16p' "$0" | sed 's/^# \{0,1\}//'; }
 
 CONSISTENT=0
 ALLOW_PARTIAL=0
-for arg in "$@"; do
-  case "$arg" in
+ONLY=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --consistent)    CONSISTENT=1 ;;
     --allow-partial) ALLOW_PARTIAL=1 ;;
+    --only)
+      [ "${2:-}" = "open-webui" ] || { err "--only supports: open-webui"; usage >&2; exit 2; }
+      ONLY="$2"; shift ;;
     -h|--help)       usage; exit 0 ;;
-    *) err "unknown option: $arg"; usage >&2; exit 2 ;;
+    *) err "unknown option: $1"; usage >&2; exit 2 ;;
   esac
+  shift
 done
 
 require_docker
@@ -53,9 +64,15 @@ load_env
 
 # Validate retention BEFORE touching anything: 0, negatives or text would make the
 # prune step delete every backup, including the one just taken.
-RETENTION="${BACKUP_RETENTION:-7}"
+RETENTION_VAR=BACKUP_RETENTION RETENTION="${BACKUP_RETENTION:-7}"
+if [ "$ONLY" = "open-webui" ]; then
+  RETENTION_VAR=OPENWEBUI_BACKUP_RETENTION RETENTION="${OPENWEBUI_BACKUP_RETENTION:-3}"
+  # Scope to Open WebUI: no Postgres dumps, one volume, one container stopped.
+  PG_DATABASES=()
+  DATA_VOLUMES=(donalabs_open_webui_data)
+fi
 if ! [[ "$RETENTION" =~ ^[0-9]+$ ]] || [ "$RETENTION" -lt 1 ]; then
-  err "BACKUP_RETENTION must be an integer >= 1 (got '${RETENTION}')"
+  err "${RETENTION_VAR} must be an integer >= 1 (got '${RETENTION}')"
   exit 2
 fi
 
@@ -85,10 +102,20 @@ fi
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 DEST="${DONALABS_ROOT}/backups/${STAMP}"
+# Two backups in the same second (update.sh takes a full one and then Open
+# WebUI's) must not share a folder.
+while [ -e "$DEST" ]; do
+  sleep 1
+  STAMP="$(date -u +%Y%m%d-%H%M%S)"
+  DEST="${DONALABS_ROOT}/backups/${STAMP}"
+done
 umask 077   # nothing below is ever readable by other users, not even briefly
 mkdir -p "$DEST"
 MANIFEST="${DEST}/MANIFEST.txt"
 echo "DonaLabs backup ${STAMP} (UTC)" > "$MANIFEST"
+# Read back by backup_scope (scripts/lib.sh): a scoped backup is never taken for
+# a full one, by retention here or by `backup-seal.sh seal --latest`.
+[ -z "$ONLY" ] || echo "scope $ONLY" >> "$MANIFEST"
 
 info "backup destination: backups/${STAMP}"
 
@@ -122,7 +149,7 @@ RUNNING="$(docker ps --format '{{.Names}}')"
 is_running() { grep -qx -- "$1" <<< "$RUNNING"; }
 
 # --- 1. Postgres logical dumps ----------------------------------------------
-for entry in "${PG_DATABASES[@]}"; do
+for entry in "${PG_DATABASES[@]+"${PG_DATABASES[@]}"}"; do
   IFS=: read -r container uvar dvar <<< "$entry"
   user="${!uvar:-}"; db="${!dvar:-}"
   if is_running "$container"; then
@@ -145,6 +172,7 @@ done
 # --- 2. Named data volume snapshots -----------------------------------------
 # app containers that write to the volumes we tar (for --consistent mode)
 STOP_FOR_CONSISTENCY=(donalabs-vaultwarden donalabs-open-webui donalabs-n8n donalabs-plausible donalabs-penpot-backend)
+[ "$ONLY" != "open-webui" ] || STOP_FOR_CONSISTENCY=(donalabs-open-webui)
 STOPPED=()
 restart_stopped() {
   [ "${#STOPPED[@]}" -gt 0 ] || return 0
@@ -157,10 +185,17 @@ trap restart_stopped EXIT
 
 if [ "$CONSISTENT" -eq 1 ]; then
   info "consistent mode: stopping app containers during snapshot..."
+  all_stopped=1
   for c in "${STOP_FOR_CONSISTENCY[@]}"; do
     # only restart what we actually stopped (don't start something that was off)
-    if is_running "$c" && docker stop "$c" >/dev/null 2>&1; then STOPPED+=("$c"); fi
+    is_running "$c" || continue
+    if docker stop "$c" >/dev/null 2>&1; then STOPPED+=("$c")
+    else all_stopped=0; warn "could not stop $c: its data may be copied mid-write"
+    fi
   done
+  # update.sh needs this line before it updates Open WebUI (SQLite), so it is
+  # written only when every writer really stopped.
+  [ "$all_stopped" -eq 0 ] || echo "mode consistent" >> "$MANIFEST"
 fi
 
 for vol in "${DATA_VOLUMES[@]}"; do
@@ -217,6 +252,7 @@ echo "STATUS: COMPLETE" >> "$MANIFEST"
 # A folder this user cannot enter (0700 and made by another one, e.g. a one-off
 # `sudo ./backup.sh`) can be neither judged nor deleted: it is left alone, does
 # not count as kept, and must not fail a backup that is already complete.
+# Only backups of this run's kind (full, or --only open-webui) are looked at.
 kept=0
 while IFS= read -r d; do
   [ -n "$d" ] || continue
@@ -225,12 +261,13 @@ while IFS= read -r d; do
     continue
   fi
   d="$abs"
+  [ "$(backup_scope "$d")" = "$ONLY" ] || continue
   if [ "$d" = "$DEST" ]; then kept=$((kept+1)); continue; fi  # never prune this run
   if backup_is_complete "$d" && [ "$kept" -lt "$RETENTION" ]; then
     kept=$((kept+1)); continue
   fi
   [ "$kept" -ge "$RETENTION" ] || continue  # incomplete but still within the window
-  rm -rf "$d" && info "pruned old backup $(basename "$d")"
+  rm -rf "$d" && info "pruned old ${ONLY:+$ONLY }backup $(basename "$d")"
 done < <(ls -1dt "${DONALABS_ROOT}/backups"/*/ 2>/dev/null)
 
 echo

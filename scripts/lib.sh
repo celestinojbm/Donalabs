@@ -19,6 +19,7 @@ info()  { printf "${C_BLUE}▸ %s${C_RESET}\n" "$*"; }
 ok()    { printf "${C_GREEN}✓ %s${C_RESET}\n" "$*"; }
 warn()  { printf "${C_YELLOW}! %s${C_RESET}\n" "$*"; }
 err()   { printf "${C_RED}✗ %s${C_RESET}\n" "$*" >&2; }
+die()   { err "$*"; exit 1; }
 
 # --- preconditions -----------------------------------------------------------
 require_docker() {
@@ -275,6 +276,17 @@ backup_status() {
 # or one from before the marker existed) or any other value is INCOMPLETE.
 # It does not check the files the manifest lists; restore.sh does that too.
 backup_is_complete() { [ "$(backup_status "$1")" = "COMPLETE" ]; }
+
+# backup_scope DIR: prints what a partial-by-design backup covers ("open-webui",
+# from `backup.sh --only open-webui`), or nothing for a full one. Backups without
+# a "scope" line (every one from before --only existed) are full.
+backup_scope() {
+  local m="$1/MANIFEST.txt" line
+  { [ -f "$m" ] && [ -r "$m" ]; } || return 0
+  line="$(grep -m1 '^scope ' "$m" || true)"
+  line="${line%$'\r'}"
+  printf '%s' "${line#scope }"
+}
 
 # --- service metadata --------------------------------------------------------
 # Postgres databases as "container:user_var:db_var".

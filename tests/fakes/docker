@@ -23,6 +23,9 @@
 #                      Any other absolute path (or a "..") in the command is
 #                      refused, so a buggy script cannot delete host files.
 #                      Unset: `docker run` only writes a placeholder tarball.
+#   FAKE_INFO_FAIL     if set, `docker info` fails (daemon unreachable)
+#   FAKE_DOCKER_HOST   if set, the daemon is only reachable with DOCKER_HOST set
+#                      to this value (rootless Docker); any other call fails
 #   FAKE_LOG           file every invocation is appended to (one line per call)
 #   FAKE_KILL_ON       ERE; the first call whose arguments match it runs normally
 #                      and then sends SIGTERM to the calling script ($PPID), as
@@ -46,6 +49,10 @@ if [ -n "${FAKE_FAIL_ON:-}" ] && [[ "$*" =~ $FAKE_FAIL_ON ]]; then
   [ -n "${FAKE_LOG:-}" ] && printf 'FAILED %s\n' "$*" >> "$FAKE_LOG"
   [ "${1:-}" = exec ] && [ "${2:-}" = -i ] && cat >/dev/null   # drain stdin
   echo "fake docker: failing on purpose" >&2; exit 1
+fi
+
+if [ -n "${FAKE_DOCKER_HOST:-}" ] && [ "${DOCKER_HOST:-}" != "$FAKE_DOCKER_HOST" ]; then
+  echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1
 fi
 
 if [ -n "${FAKE_KILL_ON:-}" ] && [[ "$*" =~ $FAKE_KILL_ON ]] && [ ! -e "${FAKE_LOG:?FAKE_KILL_ON needs FAKE_LOG}.killed" ]; then
@@ -116,7 +123,7 @@ run_mapped() {
 }
 
 case "${1:-}" in
-  info) exit 0 ;;
+  info) [ -z "${FAKE_INFO_FAIL:-}" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; exit 0 ;;
   compose) [ "${2:-}" = "version" ] && { echo "Docker Compose version v2-fake"; exit 0; }; exit 0 ;;
   ps)
     # One printf = one write: a reader that exits early (grep -q) cannot SIGPIPE
@@ -183,5 +190,6 @@ case "${1:-}" in
     echo "fake tar of $vol" > "$backup_dir/$name" ;;
   stop) [ "${2:-}" != "${FAKE_STOP_FAIL:-}" ] || { echo "stop: error" >&2; exit 1; } ;;
   start) exit 0 ;;
+  network|image) exit 0 ;;   # update.sh: network inspect/create, image prune
   *) echo "fake docker: unsupported: $*" >&2; exit 1 ;;
 esac

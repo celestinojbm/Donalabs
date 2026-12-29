@@ -252,6 +252,12 @@ rm -f "$SEALED"
 run seal --latest
 eq "seal --latest exits 0" 0 "$RC"
 check "seal --latest skips the newer incomplete backup" grep -q 'newest complete backup: 20261201-030000' <<< "$OUT"
+# A newer, complete copy of Open WebUI alone is not the stack's backup.
+mkdir -p "$SB/backups/20261203-030000"
+printf 'x\nscope open-webui\nSTATUS: COMPLETE\n' > "$SB/backups/20261203-030000/MANIFEST.txt"
+run seal --latest --out "$SB/latest-full.gpg"
+check "seal --latest skips a newer copy of one service" grep -q 'newest complete backup: 20261201-030000' <<< "$OUT"
+rm -rf "$SB/backups/20261203-030000" "$SB/latest-full.gpg"
 check "  ...and seals the complete one" test -f "$SEALED"
 run seal --latest backups/20261201-030000
 eq "seal --latest with a folder is a usage error" 2 "$RC"

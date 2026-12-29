@@ -127,7 +127,7 @@ donalabs/
 | Check the host (read-only) | `./scripts/preflight.sh` (Docker 24+, Compose 2.20+, RAM, disk for Docker data and images, free host ports, bash 4+, openssl, curl; exit 1 on a failure, warnings only print) |
 | Start all (or a subset) | `./start.sh` · `./start.sh n8n vaultwarden` (refuses a `.env` that still holds a `GENERATE` placeholder; `update.sh` too) |
 | Stop (keep data) | `./stop.sh` · `./stop.sh --down` (remove containers, keep volumes; refuses `-v`/`--volumes`) |
-| Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates) |
+| Update to pinned tags | `./update.sh` (backs up first, then pulls + recreates; Open WebUI is only updated with a pinned `OPENWEBUI_IMAGE_TAG` and a fresh consistent backup of its volume, see its README) |
 | Back up | `./backup.sh` · `--consistent` (brief downtime, crash-consistent) · `--allow-partial` (subset of the stack) |
 | Schedule backups (cron) | `./scripts/backup-cron.sh install` (03:00 daily) · `--schedule "0 2 * * *"` · `status` · `remove` |
 | Restore | `./scripts/restore.sh backups/<timestamp>` · `--allow-incomplete` (restore what an incomplete backup has) · `--ignore-key-mismatch` (restore although `.env` keys differ from the backup's) · `RESTORE_KEEP_PREVIOUS=N` (old database copies kept, default 2, 1–9999) · `RESTORE_CONFIRM_TIMEOUT=S` (seconds to wait for `yes`, default 600) |

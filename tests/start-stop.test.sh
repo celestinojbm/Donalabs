@@ -13,6 +13,8 @@
 #   * start.sh and update.sh warn, before starting anything, when BIND_ADDR
 #     publishes the ports beyond this host (resolved like Compose does: shell,
 #     then .env, then 127.0.0.1), and start.sh reports the real binding.
+#   * The access URLs start.sh prints are resolved the same way, so a port or
+#     URL set in the shell shows up as the containers got it.
 #   * The happy paths still work: start.sh starts the stack (all or named
 #     services) and prints the access URLs.
 #
@@ -204,6 +206,36 @@ check "update, exposed: warns before the backup" eval '[[ "${OUT%%taking a safet
 bind_env "BIND_ADDR=127.0.0.1"
 run update.sh n8n
 check "update, local: no warning"               not has "$WARNING"
+
+# --- start.sh: the URL list is what Compose resolved --------------------------
+# Same rule as BIND_ADDR, line by line: it prints what Compose resolved for the
+# containers it has just started (the shell, then .env, then the default), not
+# .env alone. With OPENWEBUI_HOST_PORT=3999 ./start.sh the port is published on
+# 3999: a link to .env's port does not open.
+cp "$GOOD_ENV" "$R/.env"
+unset VW_DOMAIN CALCOM_WEBAPP_URL PLAUSIBLE_BASE_URL PENPOT_PUBLIC_URI N8N_WEBHOOK_URL OPENWEBUI_HOST_PORT
+run start.sh
+check "start, URLs: .env's own values by default"       eval 'has "http://localhost:8200" && has "http://localhost:3001"'
+export OPENWEBUI_HOST_PORT=3999 VW_DOMAIN=https://vault.example.com
+run start.sh
+check "start, shell port over .env: Open WebUI link"    has "Open WebUI  (AI)          http://localhost:3999"
+check "  and never .env's port"                         not has "http://localhost:3001"
+check "start, shell URL over .env: Vaultwarden link"    has "Vaultwarden (passwords)   https://vault.example.com"
+check "  the lines nobody overrode are unchanged"       eval 'has "http://localhost:3000" && has "http://localhost:5678/"'
+{ grep -v '^OPENWEBUI_HOST_PORT=' "$GOOD_ENV"; echo "OPENWEBUI_HOST_PORT=3555"; } > "$R/.env"
+export OPENWEBUI_HOST_PORT="" VW_DOMAIN=""
+run start.sh
+check "start, empty shell values: the defaults, as in Compose" \
+  eval 'has "http://localhost:3001" && not has "3555" && has "Vaultwarden (passwords)   http://localhost:8200"'
+unset OPENWEBUI_HOST_PORT VW_DOMAIN
+run start.sh
+check "start, a port only in .env: used"                has "http://localhost:3555"
+if [ -n "$REAL_DOCKER" ]; then
+  port="$(OPENWEBUI_HOST_PORT=3999 "$REAL_DOCKER" compose -f "$REPO/services/open-webui/docker-compose.yml" \
+    --env-file "$R/.env" config | sed -n 's/^ *published: *//p' | tr -d "'\"")"
+  check "  same port as docker compose with the shell's value ($port)" [ "$port" = 3999 ]
+fi
+cp "$GOOD_ENV" "$R/.env"
 
 # --- start.sh / update.sh: placeholder secrets ----------------------------------
 # with_line FILE KEY LINE: the good .env with KEY's line replaced by LINE.

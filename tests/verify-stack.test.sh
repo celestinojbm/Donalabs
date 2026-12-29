@@ -214,6 +214,9 @@ expect "a name that does not resolve" 1 "http://vaultwarden:80/alive: the name d
 new_sandbox; sed -i 's/^307/502/' "$SB/answers"; run
 expect "a service answering 502" 1 "http://calcom:3000/auth/login: 502"
 
+new_sandbox; sed -i 's/^200 \(.*open-webui\)/ECONNREFUSED \1/' "$SB/answers"; run
+expect "a service refusing the connection" 1 "http://open-webui:8080/health: ECONNREFUSED (still starting?"
+
 # --- 4. what could not be checked is never a success -------------------------
 new_sandbox; sed -i '/plausible/d' "$SB/answers"; run
 expect "a service with no result" 1 "http://plausible:8000/api/health: no result"
@@ -239,14 +242,19 @@ if need node; then
   SERVER_PID=$!
   for _ in $(seq 100); do [ -s "$WORK/port" ] && break; sleep 0.05; done
   b="http://127.0.0.1:$(cat "$WORK/port")"
-  dead="http://127.0.0.1:1/x"
+  # A port nothing listens on: bound, then released. Not a fixed low one such as
+  # 1: fetch refuses those itself ("bad port") without ever connecting.
+  dead="http://127.0.0.1:$(node -e '
+    const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });')/x"
   out="$(node -e "$js" "$b/200" "$b/redir" "$b/503" "http://no-such-host.invalid/" 2>&1)"
   eq "probe: 200, a redirect's own code and 503" "200 $b/200|307 $b/redir|503 $b/503" "$(head -3 <<< "$out" | paste -sd '|' -)"
   if grep -qE '^(ENOTFOUND|EAI_AGAIN) http://no-such-host' <<< "$out"; then pass "probe: a name that does not resolve"
   else fail "probe: a name that does not resolve" "$out"; fi
-  out="$(node -e "$js" "$dead" 2>&1)"
-  if [[ "$out" =~ ^[A-Za-z_]+\ "$dead"$ ]]; then pass "probe: a refused connection is an error, not a code"
-  else fail "probe: a refused connection is an error, not a code" "$out"; fi
+  # The exact word the script's `case` tells "still starting?" by.
+  eq "probe: a refused connection is ECONNREFUSED, not a code" "ECONNREFUSED $dead" "$(node -e "$js" "$dead" 2>&1)"
+  out="$(node -e "$js" "http://127.0.0.1:1/x" 2>&1)"
+  if [[ "$out" =~ ^[A-Za-z_]+\ http://127\.0\.0\.1:1/x$ ]]; then pass "probe: a port fetch will not use is an error, not a code"
+  else fail "probe: a port fetch will not use is an error, not a code" "$out"; fi
 fi
 
 echo "  $PASS passed, $FAIL failed"

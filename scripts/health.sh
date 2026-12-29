@@ -3,7 +3,8 @@
 # DonaLabs — health check
 # Probes each service's health endpoint on its published port (at BIND_ADDR, or
 # loopback when that is a wildcard such as 0.0.0.0) and prints a table
-# plus the Docker container health status.
+# plus the Docker container health status. Address and ports are resolved as
+# Compose does: a BIND_ADDR or *_HOST_PORT set in the shell wins over .env.
 #
 # Exit status (safe to use from cron or a deploy script):
 #   0  every endpoint answered 2xx/3xx, every always-on container is running and

@@ -794,6 +794,8 @@ for bad in 0 abc -5 86401 123456; do
 done
 RESTORE_CONFIRM_TIMEOUT=86400 run_restore yes "$BK"
 check "RESTORE_CONFIRM_TIMEOUT=86400 is accepted (exit 0)" [ "$RC" -eq 0 ]
+run_restore yes --help
+check "--help documents RESTORE_CONFIRM_TIMEOUT" grep -q 'RESTORE_CONFIRM_TIMEOUT' <<< "$OUT"
 
 echo
 echo "restore.sh: $PASS passed, $FAIL failed"

@@ -21,6 +21,13 @@ services:
       OLLAMA_BASE_URL: ${OPENWEBUI_OLLAMA_BASE_URL:-}
       OPENAI_API_BASE_URL: ${OPENWEBUI_OPENAI_API_BASE_URL:-}
       OPENAI_API_KEY: ${OPENWEBUI_OPENAI_API_KEY:-}
+      # Browser origins allowed by CORS AND by the Socket.IO server (chat
+      # streaming): an origin missing here loads the page but breaks the chat.
+      # Unset/empty = the three ways this stack is reached (host port on
+      # localhost and 127.0.0.1, and the Caddy domain over HTTPS) instead of
+      # Open WebUI's built-in "*". ";"-separated; each needs http(s):// and a
+      # host, or the container refuses to start. See README §8.
+      CORS_ALLOW_ORIGIN: ${OPENWEBUI_CORS_ALLOW_ORIGIN:-http://localhost:${OPENWEBUI_HOST_PORT:-3001};http://127.0.0.1:${OPENWEBUI_HOST_PORT:-3001};https://${CADDY_OPENWEBUI_DOMAIN:-ai.localhost}}
       TZ: ${TZ:-UTC}
     volumes:
       # All users, chats, settings, uploaded files and the vector store live here.
